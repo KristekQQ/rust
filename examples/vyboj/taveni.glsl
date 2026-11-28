@@ -144,6 +144,10 @@ vec2 ripples(float r){
 void mainImage(out vec4 fragColor,in vec2 fragCoord){
     bass=.62*fftAt(2.)+.38*fftAt(4.);
     treble=.53*fftAt(74.)+.47*fftAt(121.);
+#ifdef VESPER_ATTACKS
+    bass=.52*bass+.48*uMusicalAttack.x;
+    treble=.50*treble+.50*uMusicalAttack.z;
+#endif
     sceneTime=mod(iTime,CYCLE);
     phase=min(sceneTime/4.5,1.);
     crownRise=smoothstep(IMPACT_TIME,4.4,sceneTime);
@@ -158,6 +162,10 @@ void mainImage(out vec4 fragColor,in vec2 fragCoord){
     ridgeHeight=mix(-.26,.96,crownRise)-.93*crownDrain-.28*sink;
     ringTube=(.15+.075*lift-.07*split)*(1.-sink)+.008;
     ringTilt=lift*(1.30+.19*sin(.82*iTime));
+#ifdef VESPER_ATTACKS
+    ridgeHeight+=.17*uMusicalAttack.x*(1.-crownDrain);
+    ringTilt+=(.12*uMusicalAttack.y+.24*vocalShape.x)*lift;
+#endif
     ringFrame=turn(-ringTilt);
     ringHeading=turn(lift*(.42*iTime+.32*sin(iTime*.53)));
     heat=smoothstep(.06,.5,phase)*(1.-smoothstep(.74,.99,phase));

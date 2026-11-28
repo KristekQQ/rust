@@ -114,12 +114,15 @@ async function prepareConcert(gl,makeProgram,vertex300,stormCode){
 precision highp float;
 precision highp int;
 #define VYBOJ_CAMERA_INPUT
+#define VESPER_ATTACKS
+uniform vec3 uMusicalAttack;
+uniform vec2 vocalShape;
 uniform float iTime,uShellReadyAt;
 uniform vec3 iResolution;
 uniform vec4 uOrbit;
 uniform highp sampler2D iChannel0,iChannel1;
 ${stormCode}
-out vec4 result;void main(){mainImage(result,gl_FragCoord.xy);}`,['iTime','iResolution','uOrbit','iChannel0','iChannel1','uShellReadyAt'],vertex300);
+out vec4 result;void main(){mainImage(result,gl_FragCoord.xy);}`,['iTime','iResolution','uOrbit','iChannel0','iChannel1','uShellReadyAt','uMusicalAttack'],vertex300);
  const texture=gl.createTexture(),atlas=await createImageBitmap(await shellFile.blob(),{colorSpaceConversion:'none',premultiplyAlpha:'none',imageOrientation:'none'});
  gl.bindTexture(gl.TEXTURE_2D,texture);
  for(const key of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,key,gl.NEAREST);

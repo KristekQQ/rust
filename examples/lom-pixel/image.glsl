@@ -83,6 +83,11 @@ void mainImage(out vec4 fragColor,in vec2 fragCoord) {
                      .48*fftBin(7.)+.32*fftBin(12.)+.20*fftBin(18.),
                      .40*fftBin(27.)+.35*fftBin(43.)+.25*fftBin(61.),
                      .35*high+.35*fftBin(136.)+.30*fftBin(204.));
+#ifdef VESPER_ATTACKS
+    energy=mix(energy,vec4(uMusicalAttack.x,uMusicalAttack.y,energy.z,uMusicalAttack.z),vec4(.52,.47,0.,.42));
+    energy.z=min(1.,energy.z+.29*vocalShape.x);
+    bass=energy.x;high=energy.w;
+#endif
     vec4 bands=smoothstep(vec4(.09,.08,.06,.035),vec4(.96,.92,.85,.72),energy);
     float z=flightTime*12.3;
     vec3 eye=vec3(spine(z),z);

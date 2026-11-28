@@ -27,6 +27,9 @@ void mainImage(out vec4 color,in vec2 coord) {
     float body=.45*musicBin(8.)+.32*musicBin(16.)+.23*musicBin(36.);
     float energy=.70*kick*kick+.30*body*body;
     float punch=clamp((energy-slow)*2.8,0.,1.);
+#ifdef VESPER_ATTACKS
+    punch=max(punch,uMusicalAttack.x);
+#endif
     float amount=clamp(LOM_SPEED_AMOUNT,0.,1.);
     float target=mix(1.,.42+1.55*energy+.95*punch,amount);
     // Integrate the smoothed speed. Both attack and release move forward.

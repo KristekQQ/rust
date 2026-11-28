@@ -13,14 +13,17 @@ const server = new WebSocketServer({
 server.on('connection', (socket, request) => {
   const route = new URL(request.url, origin);
   if (route.pathname === '/open') {
-    const key = randomUUID();
-    const session = { source: socket, viewer: null };
+    const channel = route.searchParams.get('channel');
+    if (channel && (!/^[0-9a-f-]{36}$/i.test(channel) || sessions.has(channel))) return socket.close(1008);
+    const key = channel || randomUUID();
+    const session = { source: socket, viewer: null, reconnectable: Boolean(channel) };
     sessions.set(key, session);
     const url = new URL('/vesper/', origin);
-    url.searchParams.set('scene', route.searchParams.get('scene') === 'kral' ? 'kral' : 'vir');
-    if (route.searchParams.get('kamera') === 'fraze') url.searchParams.set('kamera', 'fraze');
+    for (const name of ['scene', 'kamera', 'rozpad']) {
+      if (route.searchParams.has(name)) url.searchParams.set(name, route.searchParams.get(name));
+    }
     url.hash = 'projekce=' + key;
-    execFile('/usr/bin/open', ['-a', 'Safari', url.href], error => {
+    if (!channel) execFile('/usr/bin/open', ['-a', 'Safari', url.href], error => {
       if (error) socket.close(1011, 'open');
     });
     socket.on('message', (data, binary) => {
@@ -39,5 +42,8 @@ server.on('connection', (socket, request) => {
   socket.on('message', data => {
     if (data.toString() === 'frame' && session.source.readyState === WebSocket.OPEN) session.source.send('frame');
   });
-  socket.on('close', () => session.source.close());
+  socket.on('close', () => {
+    session.viewer = null;
+    if (!session.reconnectable) session.source.close();
+  });
 });

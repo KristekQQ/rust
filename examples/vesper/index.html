@@ -3,10 +3,38 @@
 <title>Vesper — shaderové intro</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#08070d;color:#ffefe6;font:15px Inter,system-ui,sans-serif}canvas{position:fixed;inset:0;width:100%;height:100%}main{position:relative;min-height:100svh;display:flex;flex-direction:column;justify-content:space-between;padding:clamp(20px,4vw,65px);pointer-events:none}header,footer{display:flex;justify-content:space-between;align-items:center;gap:20px}header{font:12px ui-monospace,monospace;letter-spacing:.14em}header b{font-size:15px}header b:before{content:"";display:inline-block;width:11px;height:11px;background:#ff965e;border-radius:50%;margin-right:12px}header span{color:#b6a6b5}h1{font:italic 500 clamp(64px,10vw,170px)/.83 Georgia,serif;letter-spacing:-.08em;margin:0 0 18px}p{margin:0;font:12px ui-monospace,monospace;color:#dcbdba}nav{pointer-events:auto;display:flex;flex-wrap:wrap;gap:8px}button{background:#19121dcf;color:#fae6de;border:1px solid #70595f;border-radius:28px;padding:12px 18px;font:inherit;cursor:pointer}button:first-child{background:#ffe2cb;color:#25121a;border-color:transparent}button:hover{filter:brightness(1.18)}button:focus-visible{outline:3px solid coral}#status{max-width:65vw;overflow-wrap:anywhere}footer{align-items:flex-end}@media(max-width:800px){footer{align-items:start;flex-direction:column}header{font-size:10px}button{font-size:14px}main{padding:22px}}
-[hidden]{display:none!important}#steer{font-size:11px;color:#d6c9cc;margin-bottom:6px}:fullscreen main{transition:opacity .3s}:fullscreen.hide-controls{cursor:none}:fullscreen.hide-controls main{opacity:0}:fullscreen.hide-controls nav{pointer-events:none}</style>
+[hidden]{display:none!important}#steer{font-size:11px;color:#d6c9cc;margin-bottom:6px}:fullscreen main{transition:opacity .3s}:fullscreen.hide-controls{cursor:none}:fullscreen.hide-controls main{opacity:0}:fullscreen.hide-controls nav{pointer-events:none}
+#signalPanel{position:fixed;z-index:2;left:clamp(12px,3vw,44px);bottom:clamp(12px,3vh,32px);width:min(280px,86vw);padding:14px 16px;background:#0e1827ed;border:1px solid #526277;border-radius:10px;box-shadow:0 4px 24px #08102055;font:13px system-ui,sans-serif;color:#edf7ff}
+#signalPanel header{font:600 14px system-ui,sans-serif;letter-spacing:0;margin-bottom:10px}#signalPanel button{font:12px system-ui,sans-serif;padding:3px 8px}
+#signalPanel label{display:grid;grid-template-columns:1fr 82px;align-items:center;gap:8px;line-height:1.8}
+#signalPanel progress{width:100%;height:8px;accent-color:#86e3c8}
+#mixPanel{width:min(360px,calc(100vw - 32px));padding:22px;color:#edf7ff;background:#101925;border:1px solid #526277;border-radius:14px;font:14px system-ui,sans-serif}
+#mixPanel::backdrop{background:#070b1140}#mixPanel h2{margin:0 0 16px;font-size:19px}
+#mixPanel label{display:grid;grid-template-columns:1fr auto;gap:5px;margin:13px 0}
+#mixPanel input{grid-column:1/-1;width:100%;accent-color:#86e3c8}#mixPanel output{font-variant-numeric:tabular-nums}
+#mixPanel form{display:flex;justify-content:space-between;gap:12px;margin-top:18px}
+</style>
 <canvas id="screen" aria-label="Průlet organickým fraktálním útesem reagujícím na hudbu"></canvas>
 <main><header><b>VESPER</b><span id="sceneLabel">LASERY / DROP</span></header>
-<footer><div><h1>Vesper</h1><p id="steer">← ↑ ↓ → &nbsp; Volba odbočky</p><p id="status" role="status">Vesper Acid · 148 BPM</p><meter id="liveLevel" aria-label="Síla zvuku z karty" min="0" max="1" value="0" hidden></meter></div><nav aria-label="Přehrávání"><button id="play">▶ Spustit</button><button id="mode">Střídat scény</button><button id="fracture" hidden>Rozpad na devět kusů</button><button id="choose">Vlastní skladba</button><button id="tabAudio" hidden>Zvuk z karty</button><input type="file" id="file" accept="audio/*" hidden><button id="full" title="Celá obrazovka" aria-label="Celá obrazovka">⛶</button></nav></footer></main>
+<footer><div><h1>Vesper</h1><p id="steer">← ↑ ↓ → &nbsp; Volba odbočky</p><p id="status" role="status">Vesper Acid · 148 BPM</p><meter id="liveLevel" aria-label="Síla zvuku z karty" min="0" max="1" value="0" hidden></meter></div><nav aria-label="Přehrávání"><button id="play">▶ Spustit</button><button id="mode">Střídat scény</button><button id="fracture" hidden>Rozpad na devět kusů</button><button id="choose">Vlastní skladba</button><button id="tabAudio" hidden>Zvuk z karty</button><input type="file" id="file" accept="audio/*" hidden><button id="mixButton" title="Reakce na hudbu · N" aria-haspopup="dialog">Reakce na hudbu</button><button id="full" title="Celá obrazovka" aria-label="Celá obrazovka">⛶</button></nav></footer></main>
+<dialog id="mixPanel" aria-labelledby="mixTitle"><h2 id="mixTitle">Reakce na hudbu</h2>
+<label>Basy<output for="mix0">100 %</output><input id="mix0" aria-label="Basy" type="range" min="25" max="175" step="5" value="100"></label>
+<label>Středy<output for="mix1">100 %</output><input id="mix1" aria-label="Středy" type="range" min="25" max="175" step="5" value="100"></label>
+<label>Výšky<output for="mix2">100 %</output><input id="mix2" aria-label="Výšky" type="range" min="25" max="175" step="5" value="100"></label>
+<label>Hlas<output for="mix3">100 %</output><input id="mix3" aria-label="Hlas" type="range" min="25" max="175" step="5" value="100"></label>
+<form method="dialog"><button type="button" id="mixReset">Obnovit 100 %</button><button>Zavřít</button></form></dialog>
+<aside id="signalPanel" aria-label="Zvukový vstup scény" hidden>
+<header><span id="signalScene">Zvuk scény</span><button id="hideSignal" title="Skrýt měřáky · M">Skrýt · M</button></header>
+<label>Vykreslování <output id="signalRate">…</output></label>
+<label>Basy <progress max="1" value="0"></progress></label>
+<label>Středy <progress max="1" value="0"></progress></label>
+<label>Výšky <progress max="1" value="0"></progress></label>
+<label>Kopák · úder <progress max="1" value="0"></progress></label>
+<label id="signalLead">Předstih záře <progress max="1" value="0"></progress></label>
+<label>Hlas · fráze <progress max="1" value="0"></progress></label>
+<label>Důraz hlasu <progress max="1" value="0"></progress></label>
+</aside>
+<script src="music-timeline.js"></script>
 <script id="tunnel-frag" type="text/plain">
 uniform vec4 tunnelHits; // age and strength of the two most recent bass attacks
 float pulseRing(float r,vec2 hit){
@@ -21,7 +49,7 @@ vec3 tunnel(vec2 p){
  float r=max(length(p),.008), a=atan(p.y,p.x);
  float shock=pulseRing(r,tunnelHits.xy)+pulseRing(r,tunnelHits.zw);
  float z=1./(r+.08+.026*shock), travel=z+time*1.65+2.35*passageEye.z;
- float twist=a+.58*sin(z*.82-time*.38)+.2*time+.49*percussion.y*sin(.74*z-.38*time);
+ float twist=a+.22*vocalShape.x*sin(z*.67+2.*vocalShape.y)+.58*sin(z*.82-time*.38)+.2*time+.49*percussion.y*sin(.74*z-.38*time);
  float ribs=abs(fract(travel*1.65)-.5);
  float seams=abs(sin(6.*twist));
  vec3 tint=mix(vec3(.03,1.1,.86),vec3(.37,.06,.94),.5+.5*cos(twist*3.+travel*.8));
@@ -137,12 +165,117 @@ void main(){
  gl_FragColor=vec4(1.-exp(-1.45*density),1.-exp(-1.8*footLight));
 }
 </script>
+<script id="cirque-bed" type="text/plain">
+float cirqueChannel(float z){return 3.5*sin(.081*z)+1.7*sin(.168*z+.7);}
+// Each bend has a glacial bowl on either bank, staggered along the river.
+vec2 cirqueBankBowl(float across,float z,float side){
+ float cell=z/12.+.43*step(0.,side);
+ float seed=sin(4.7*floor(cell)+1.9*side);
+ vec2 q=vec2((across*side-6.4-.95*seed)/(3.55+.55*seed),
+             (fract(cell)-.5)*3.1);
+ q.x+=.16*q.y+.06*sin(5.*q.y+seed);
+ return q;
+}
+vec2 cirqueBowl(vec2 p,float channel){
+ float across=p.x-channel;
+ return cirqueBankBowl(across,p.y,sign(across));
+}
+vec2 cirqueBed(vec2 p){
+ float coast=abs(p.x-cirqueChannel(p.y))+.95*sin(.56*p.y+.31*p.x);
+ float bank=smoothstep(1.05,7.9,coast);
+ vec2 q=mat2(.85,-.53,.53,.85)*p*.23;
+ float ridges=0.,weight=1.;
+ for(int level=0;level<5;level++){
+  q=abs(q);
+  float ridge=1.-min(1.,abs(sin(q.x+.63*sin(q.y))+.45*sin(q.y+.7)));
+  ridges+=weight*ridge*ridge;
+  q=mat2(.82,-.57,.57,.82)*q*2.13+vec2(.71,-1.32);
+  weight*=.44;
+ }
+ return vec2(-1.04+bank*(.45+3.85*ridges+.86*sin(.29*p.y-.36*p.x)),bank);
+}
+</script>
+<script id="cirque-view" type="text/plain">
+// The accumulated stride carries the same musical phrasing through air, water and light.
+float cirqueFlow(){return .48*time+1.28*crownGesture.w;}
+uniform float valleyTravel;
+float tideFront(vec2 p,float age,float strength){
+ float front=p.y-valleyTravel-3.-10.*age+.33*p.x;
+ return strength*exp(-.20*front*front-1.4*age);
+}
+// Broad mineral bands belong to the terrain and stay put as the camera passes.
+float cirqueSeamResponse(vec2 p){
+ vec2 phase=abs(fract(vec2(.032*p.y+.044*p.x,.021*p.y-.036*p.x))-.5);
+ return smoothstep(.34,.55,phase.x+.46*phase.y);
+}
+float cirqueSurface(vec2 p,vec2 bed,float radius){
+ float bowl=1.-smoothstep(.08,.73,radius);
+ float rim=1.-smoothstep(.0,.18,abs(radius-.70));
+ float rock=mix(bed.x,1.65+.23*bed.x,bowl)-.72*bowl+.38*rim;
+ float response=cirqueSeamResponse(p);
+ if(response==0.)return rock;
+ vec2 age=tunnelHits.xz;
+ vec2 impulse=tunnelHits.yw*mix(vec2(.62),vec2(1.),smoothstep(vec2(0.),vec2(.035),age))
+             *(1.-smoothstep(vec2(.12),vec2(.53),age));
+ float strike=max(impulse.x,impulse.y);
+ float lift=tideFront(p,tunnelHits.x,tunnelHits.y)+.65*tideFront(p,tunnelHits.z,tunnelHits.w);
+ float crest=clamp(bed.x+.35,0.,3.85);
+ float distanceBand=smoothstep(11.,34.,p.y-valleyTravel);
+ float movement=(.72*rim-1.08*bowl)*strike+(bed.y*.85+.15)*1.62*lift
+               +distanceBand*bed.y*crest*.68*crownGesture.z;
+ return rock+response*movement;
+}
+uniform sampler2D bedAtlas;
+#ifndef BED_WIDTH
+#define BED_WIDTH 1024.
+#define BED_ROWS 4096.
+#endif
+vec4 cirqueAtlas(vec2 p){
+ // Keep 20 samples per unit around the river and reserve the outer
+ // columns for distant rock. Both the camera and reflected rays fit the atlas.
+ float x=min(abs(p.x),16.)*20.+max(abs(p.x)-16.,0.)*1.5;
+ return texture2D(bedAtlas,vec2(.5+sign(p.x)*x/BED_WIDTH,fract(p.y*16./BED_ROWS)));
+}
+float cirqueRock(vec2 p){return cirqueSurface(p,cirqueBed(p),cirqueAtlas(p).a);}
+float cirqueTraceHeight(vec2 p){
+ vec4 bed=cirqueAtlas(p);
+ return cirqueSurface(p,vec2(dot(bed.rg,vec2(16.,16./255.))-2.,bed.b),bed.a);
+}
+uniform float curtainFlight,sectionSpread;
+uniform vec3 valleyReturn; // held breath, seconds since bass return, contrast
+vec2 curtainAim(){return vec2(.12*sin(.19*time),.32+.04*sin(.41*time));}
+vec3 valleySun(){return normalize(vec3(-.38,.11,.93));}
+void cirqueCamera(vec2 uv,out vec3 eye,out vec3 ray){
+ float z=valleyTravel+6.*curtainFlight;
+ eye=vec3(cirqueChannel(z)+.44*sin(.31*z),2.12+.38*sin(.19*z)+.26*crownGesture.z,z);
+ // The camera stays inside the river channel, above its maximum bank height.
+ vec3 aim=vec3(cirqueChannel(z+9.),1.30+.45*sin(.13*z),z+9.);
+ // Open the view across the valley on a sustained musical lift.
+ eye.y+=.62*sectionSpread*(1.-curtainFlight);
+ aim.y+=1.30*sectionSpread*(1.-curtainFlight);
+ eye.y+=4.2*curtainFlight;
+ aim.y+=4.2*curtainFlight;
+ aim=mix(aim,eye+9.*vec3(curtainAim(),1.),curtainFlight);
+ vec3 f=normalize(aim-eye),r=normalize(cross(vec3(0.,1.,0.),f));
+ float roll=.043*sin(.19*z)-.036*crownGesture.y;
+ uv=mat2(cos(roll),sin(roll),-sin(roll),cos(roll))*uv;
+ float reveal=valleyReturn.z*smoothstep(0.,.32,valleyReturn.y)*(1.-smoothstep(.42,1.35,valleyReturn.y));
+ ray=normalize(f*(1.32-.18*sectionSpread-.08*crownGesture.x-.19*reveal)+uv.x*r+uv.y*cross(f,r));
+}
+</script>
 <script id="frag" type="text/plain">
 precision highp float;
+// MUSIC_TIMELINE_UNIT 0
 uniform vec2 size;
 uniform float time, showBeat, flight;
-uniform sampler2D vortexView,fogVolume;
+uniform sampler2D vortexView,fogVolume,opalPlate;
+uniform vec4 crownGesture; // opening, shear, follow-through, movement clock
 uniform bool hasVortex, wholeFracture;
+uniform vec2 vocalShape;
+uniform float vocalPeak;
+uniform vec4 riffHits; // ages and signed strengths of the last two notes
+uniform vec3 ribbonBands,ribbonAttacks;
+uniform float laserImpact;
 uniform float grainTone;
 uniform vec3 impactTrail; // the same accent at +80, +160 and +240 ms after impact
 uniform vec3 musicCue; // preparation, impact, preanalysed track
@@ -150,6 +283,12 @@ uniform vec2 tourScenes;
 uniform bool chromPassage;
 uniform vec3 percussion; // kick, snare attack and high-frequency attack
 uniform vec3 band;
+uniform vec4 auroraEcho; // midrange envelope at successive points along the curtain
+uniform vec4 steamBursts; // ages and signed pressures of the two latest vent releases
+uniform float curtainLead;
+uniform float hardAccent;
+uniform vec4 soundShape; // phrase width, tone, bass-release age and strength
+uniform vec4 auroraEdges; // bass, treble, sustained pressure, release
 uniform vec4 accents, wallAges;
 uniform vec3 camPos, camForward, camRight, camUp;
 uniform sampler2D starChart;
@@ -164,7 +303,7 @@ vec2 layerPoint(vec2 ray,float depth){
  return ray*(1.-passageEye.z/depth)+passageEye.xy/depth;
 }
 vec3 local(vec3 p){
- p.xy=turn(-.34-.12*sin(time*.22)+.27*percussion.y)*p.xy;
+ p.xy=turn(-.34-.12*sin(time*.22)+.27*ribbonAttacks.y)*p.xy;
  p.yz=turn(.54+.26*sin(time*.29))*p.yz;
  return p;
 }
@@ -173,8 +312,8 @@ vec3 local(vec3 p){
 float surface(vec3 p,float opening){
  p=local(p);
  float radial=length(p.xy),a=atan(p.y,p.x),wave=3.*a-time*.74;
- vec2 q=vec2(radial-1.02-.21*percussion.x-(.115+.11*percussion.y)*cos(wave),p.z-.22*sin(wave));
- float twist=1.5*a+.43*sin(wave)+time*.32+.62*percussion.y;
+ vec2 q=vec2(radial-1.02-.21*ribbonAttacks.x-(.115+.11*ribbonAttacks.y)*cos(wave),p.z-.22*sin(wave));
+ float twist=1.5*a+.43*sin(wave)+time*.32+.62*ribbonAttacks.y;
  if(!wholeFracture && musicCue.z>.5){
   // Tension twists the actual cross-section before the hit. The release
   // follows both lips around the ring, using delayed samples of that hit.
@@ -203,7 +342,7 @@ float surface(vec3 p,float opening){
   cut=(.20*opening-edge)*pitch*radial;
  }
  q=turn(twist)*q;
- vec2 axes=vec2(.31+band.x*.10+.14*percussion.x,.115+band.x*.035);
+ vec2 axes=vec2(.31+ribbonBands.x*.10+.14*ribbonAttacks.x,.115+ribbonBands.x*.035);
  float ribbon=(length(q/axes)-1.)*axes.y;
  if(!wholeFracture && opening>.001){
   // Follow both lips of the half-twisted strip on a single double cover.
@@ -253,7 +392,7 @@ vec3 studio(vec3 r){
  return c;
 }
 vec3 chromeRibbon(vec2 uv){
- float opening=smoothstep(.12,.78,percussion.x+.26*percussion.y);
+ float opening=smoothstep(.12,.78,ribbonAttacks.x+.26*ribbonAttacks.y);
  if(!wholeFracture && musicCue.z>.5)
   opening=.54*opening*(1.-.90*musicCue.x);
  float fit=min(1.,size.x/size.y*.96);
@@ -279,7 +418,7 @@ vec3 chromeRibbon(vec2 uv){
  float warmth=.5+.5*sin(2.2*edgePoint.x+1.4*edgePoint.z+.24*time);
  vec3 edgeLight=mix(vec3(.58,.19,1.32),vec3(1.55,.49,.17),smoothstep(.13,.87,warmth));
  vec3 hotEdge=mix(edgeLight,vec3(1.45,1.24,1.34),.64);
- float power=.98+.24*band.z+.23*percussion.y;
+ float power=.98+.24*ribbonBands.z+.23*ribbonAttacks.y;
  if(d>=.0015){
   float gap=max(0.,closest-.0015);
   // Project the ray clearance onto the image plane, so the scattering
@@ -300,21 +439,24 @@ vec3 chromeRibbon(vec2 uv){
    n=normalize(n+.18*grainTone*brush*tangent);
    r=reflect(rd,n);
   }
-  vec3 metal=studio(r)*mix(vec3(.97,.64,.52),vec3(.75,.68,1.),.5+.5*sin(a+time*.2+band.y));
+  vec3 metal=studio(r)*mix(vec3(.97,.64,.52),vec3(.75,.68,1.),.5+.5*sin(a+time*.2+ribbonBands.y));
   if(!wholeFracture){
    vec3 satin=vec3(dot(metal,vec3(.24,.60,.16)))*vec3(.73,.82,1.13);
    metal=mix(metal,satin,grainTone*.57);
   }
   metal*=.88+.12*grooves;
   float rim=pow(1.-clamp(dot(n,-rd),0.,1.),2.6);
-  col=metal+power*rim*(1.58*edgeLight+1.32*rim*hotEdge)+pow(max(0.,dot(r,normalize(vec3(.6,.75,.3)))),32.)*vec3(1.5,1.1,.7)*(.35+2.*band.z);
+  col=metal+power*rim*(1.58*edgeLight+1.32*rim*hotEdge)+pow(max(0.,dot(r,normalize(vec3(.6,.75,.3)))),32.)*vec3(1.5,1.1,.7)*(.35+2.*ribbonBands.z);
  }
  return col;
 }
 // SHARED_TUNNEL
+float auroraMusicHeight(float x,float z,float sway){
+ return .19*band.x*sway+.31*percussion.x*sin(2.5*x+1.95*z)+.16*percussion.y*cos(6.*x-2.4*z);
+}
 float auroraHeight(float x,float z){
- return (.13+.19*band.x)*sin(2.8*x+time*.27)+.24*sin(x*1.13-time*.24)+.08*cos(5.*x+z*2.)-.16+z*.32
-        +.31*percussion.x*sin(2.5*x+1.95*z)+.16*percussion.y*cos(6.*x-2.4*z);
+ float sway=sin(2.8*x+time*.27);
+ return .13*sway+.24*sin(x*1.13-time*.24)+.08*cos(5.*x+z*2.)-.16+z*.32+auroraMusicHeight(x,z,sway);
 }
 // An unresolved star spreads its light over a pixel even at the smaller render sizes.
 vec3 skySeed(vec2 cell){
@@ -405,18 +547,30 @@ float auroraHem(float a,float b){
  vec2 integral=sign(h)*(1.-exp(-abs(h)/width));
  return width*(integral.y-integral.x)/span;
 }
+float curtainWave(float side){
+ float t=clamp(side,0.,1.)*3.;
+ float blend=smoothstep(0.,1.,fract(t));
+ if(t<1.)return mix(auroraEcho.x,auroraEcho.y,blend);
+ if(t<2.)return mix(auroraEcho.y,auroraEcho.z,blend);
+ return mix(auroraEcho.z,auroraEcho.w,smoothstep(2.,3.,t));
+}
 vec3 aurora(vec2 p){
  vec3 col=nightSky(p);
  // Off-axis refraction bends the curtain while its centre stays in focus.
  float side=p.x*size.y/size.x;
  float lens=smoothstep(.48,1.04,abs(side));
  vec2 ray=p;
+ float wave=curtainWave(.5+.48*side);
+ ray.y-=auroraEdges.x*(.17+.10*cos(3.3*side))+.23*wave*cos(3.9*side);
+ ray.x+=.14*wave*sin(4.1*side+.7);
+ ray.x*=1.+.17*auroraEdges.z-.23*auroraEdges.w;
  ray.x*=1.-.105*lens;
  ray.y-=lens*(.13+.055*sin(.59*time+2.2*side)+.065*percussion.x);
  // A pleat rolls through the curtain. Each depth layer has its own
  // tangent, so the illuminated edge winds through the fabric.
  float focus=.51*sin(.63*time)+.15*sin(.94*time+.8);
  float beatHeat=smoothstep(.10,.84,percussion.y);
+ ray.y-=.13*vocalShape.x*cos(2.4*side+2.*vocalShape.y);
  float roll=.62*time+.42*percussion.x;
  float glintX=focus+.22*sin(1.15*time+.55);
  float lastHeight=0.;
@@ -439,7 +593,8 @@ vec3 aurora(vec2 p){
   float hem=auroraHem(previous,h);
   float midHeight=.5*(previous+h);
   lastHeight=h;
-  float strand=x*61.+5.*sin(x*5.+time*.21)+4.8*fold*exp(-5.*abs(h));
+  float strand=x*61.+5.*sin(x*5.+time*.21)+4.8*fold*exp(-5.*abs(h))
+              +auroraEdges.y*(1.8+7.*h)*sin(8.*x+curl);
   float rays=.58+.42*pow(.5+.5*sin(strand),2.);
   float veil=exp(-max(midHeight,0.)*(7.-band.y*2.))*smoothstep(-.026,.014,midHeight);
   vec3 tint=mix(vec3(.04,.96,.64),vec3(.55,.13,.98),smoothstep(.10,.54,h+z*.29));
@@ -481,7 +636,7 @@ vec3 lasers(vec2 p){
  vec2 footUV=.5+.5*layerPoint(p,1.4)*vec2(size.y/size.x,1.);
  float footLight=texture2D(fogVolume,clamp(footUV,0.,1.)).a;
  vec3 floorTint=mix(vec3(.75,.39,.58),vec3(.34,.46,.81),smoothstep(-.85,.85,p.x));
- col+=footLight*floorTint;
+ col+=footLight*floorTint*(1.+.38*musicAt(-.30).g);
  for(int i=0;i<2;i++){
   float side=2.*float(i)-1.;
   vec2 lamp=vec2(side*min(.91,.76*size.x/size.y),.46);
@@ -489,8 +644,8 @@ vec3 lasers(vec2 p){
   vec3 tint=i==0?vec3(1.53,.034,.23):vec3(.17,.22,1.64);
   vec2 inward=normalize(-lamp),tangent=vec2(-inward.y,inward.x);
   float sweep=.66*sin(time*.78+side*.39)+.22*sin(time*.32-side*.62)+side*.17*percussion.y;
-  float spread=.71+.32*percussion.x;
-  float sightline=smoothstep(.68,.97,.5+.5*sin(.82*time+side*.45)+.22*musicCue.y);
+  float spread=.71+.32*percussion.x+.20*vocalShape.x;
+  float sightline=smoothstep(.68,.97,.5+.5*sin(.82*time+side*.45)+.22*laserImpact);
   float approach=mix(.90+.18*sin(.69*time+side),.026,sightline);
   float eyeHit=0.;
   // A ray leaves a fixed projector and crosses the viewer plane at 'impact'.
@@ -542,7 +697,7 @@ vec2 bulb(vec3 p){
   if(r>2.2)break;
   trap=min(trap,length(z.xy));
   float theta=acos(clamp(z.z/max(r,.00001),-1.,1.))*8.;
-  float phi=8.*atan(z.y,z.x)+.82*percussion.y;
+  float phi=8.*atan(z.y,z.x)+.82*percussion.y+.21*vocalShape.x;
   float r2=r*r,r4=r2*r2,r7=r4*r2*r;
   derivative=8.*r7*derivative+1.;
   z=r7*r*vec3(sin(theta)*cos(phi),sin(theta)*sin(phi),cos(theta))+p;
@@ -667,7 +822,7 @@ vec3 wallSpace(vec3 p,float depth){
  vec3 fins=sin(grid);
  // On alternating kicks one side buckles ahead of its opposite.
  vec3 counter=fins.yzx*(.74*rave.y+.36*squeeze)*rave.x;
- return p+fins*((.40+.33*accents.y)*sway+1.12*squeeze-.20+counter);
+ return p+fins*((.40+.33*accents.y+.13*vocalShape.x)*sway+1.12*squeeze-.20+counter);
 }
 float terrain(vec3 p,bool stepping){
  vec3 q=mod(p+7.,14.)-7.;
@@ -803,7 +958,354 @@ vec3 descent(vec2 uv){
 vec3 decodeView(vec3 encoded){
  return -log(max(vec3(.0001),1.-pow(encoded,vec3(1./.82))))/1.35;
 }
+// Fractured strata share a coastline; successive folds break the same ridge
+// into smaller ledges. The two most recent kicks travel through world space.
+// SHARED_CIRQUE_BED
+// SHARED_CIRQUE_VIEW
+vec3 cirqueSky(vec3 ray){
+ float y=ray.y,angle=atan(ray.x,ray.z);
+ vec3 base=mix(vec3(.40,.18,.20),vec3(.009,.017,.065),smoothstep(-.07,.46,y));
+ vec3 sun=valleySun();
+ float sd=length(ray-sun);
+ base+=vec3(.89,.29,.09)*exp(-4.8*sd)+vec3(1.6,.78,.32)*(1.-smoothstep(.018,.025,sd));
+ // Project the original aurora's musical displacement into sky elevation.
+ // Sample it once per ray; all folds share the same moving hem.
+ float curtainTime=.46*time+1.35*cirqueFlow();
+ float sway=sin(2.8*angle+curtainTime*.27);
+ float sweep=.26+.10*sin(2.2*angle+.075*curtainTime)+.050*sin(5.*angle-.11*curtainTime)
+              +.32*auroraMusicHeight(angle,.42,sway);
+ float fold=angle*6.1+.14*curtainTime+1.1*sin(angle*3.4);
+ float side=sin(angle),wave=curtainWave(.5+.60*side);
+ float bass=auroraEdges.x,treble=auroraEdges.y;
+ // Pull the folds into a narrow pleat, then let the fan unfurl on the decay.
+ float pressure=auroraEdges.z,release=auroraEdges.w;
+ // A phrase opens first above the sun and rolls out toward the wings.
+ float localAge=valleyReturn.y-.64*abs(side-sun.x);
+ float opening=valleyReturn.z*smoothstep(0.,.18,localAge)
+              *(1.-smoothstep(.32,1.42,localAge));
+ // A strong release also travels along one wing instead of flashing the whole sky.
+ vec2 surgeAge=steamBursts.xz-.48*abs(side-.62*sign(steamBursts.yw));
+ vec2 surge=abs(steamBursts.yw)*smoothstep(vec2(0.),vec2(.18),surgeAge)
+           *(1.-smoothstep(vec2(.23),vec2(.86),surgeAge));
+ // Raise a broad fold above the sun; brighter vowels move the crest outward.
+ float vowel=side-sun.x-(vocalShape.y-.33)*1.2;
+ float sungFold=vocalShape.x*(.20+.80*exp(-3.6*vowel*vowel));
+ sweep-=.19*sungFold;
+ fold+=1.48*sungFold;
+ // A sustained vocal accent opens the existing curtain across the valley.
+ // Keep its lower hem in view while stretching the same pleats upwards.
+ float belt=smoothstep(.48,.85,vocalPeak)*(.72+.28*exp(-2.1*vowel*vowel));
+ float rush=max(surge.x,surge.y);
+ sweep+=.071*rush;
+ fold+=.92*rush;
+ vec4 ahead=musicAt(.153),current=musicAt(0.);
+ float highRise=ahead.a*max(0.,ahead.b-current.b);
+ // Read the same snare at progressively older positions along the curtain.
+ float lag=.04+.46*smoothstep(-.72,.72,side);
+ vec4 snareHere=musicAt(-lag),snareBefore=musicAt(-lag-.10);
+ float flick=snareBefore.a*max(0.,snareHere.g-snareBefore.g);
+ // Trace the bass note's release outward along the existing lower hem.
+ float tailAge=soundShape.z-.62*abs(side-sun.x);
+ float tail=soundShape.w*smoothstep(0.,.14,tailAge)*(1.-smoothstep(.14,.48,tailAge));
+ sweep+=.065*flick+.050*tail;
+ fold+=.48*flick;
+ float fanWidth=.16-.024*highRise+.065*wave-.065*pressure+.13*release-.055*valleyReturn.x+.16*opening-.047*curtainLead;
+ // Sustained sound spreads the sheet. Spectral balance turns its layered folds.
+ fanWidth=max(.025,fanWidth)*mix(.57,1.94,soundShape.x);
+ sweep+=.10*(sectionSpread-.35)*cos(2.*angle);
+ fold+=sectionSpread*(.74*sin(2.3*angle)+.42*sin(3.8*angle));
+ fold+=.76*opening*sin(2.2*angle)+soundShape.y*(.42+.52*side);
+ // Bow the hem toward the ridgeline on a kick. The fan can still open
+ // upward, but its strongest motion stays inside the view.
+ float bow=.5+.5*cos(3.*angle-.45);
+ // Hit the lower fold on contact, then carry the crest out along the curtain.
+ float wing=abs(side-sun.x);
+ vec2 age=tunnelHits.xz;
+ vec2 contact=(1.-smoothstep(vec2(0.),vec2(.135),age))*max(0.,1.-1.55*wing);
+ vec2 crestAge=age-min(.22,.20*wing);
+ vec2 crest=smoothstep(vec2(0.),vec2(.046),crestAge)*(1.-smoothstep(vec2(.055),vec2(.245),crestAge));
+ vec2 kicks=tunnelHits.yw*(.70*contact+.83*crest);
+ float kickFold=min(1.,max(kicks.x,kicks.y));
+ sweep+=.037*curtainLead*bow-bass*(.045+.085*bow)-.071*kickFold;
+ float pinch=hardAccent*(.32+.68*bow);
+ sweep-=.083*pinch;
+ fanWidth+=.13*pinch;
+ fold+=.64*kickFold*(.45+side)+1.48*pinch*(side-.24);
+ sweep+=.09*wave*cos(4.*angle+.45);
+ fold+=1.65*wave-.60*bass+(.95*pressure-1.35*release)*side;
+ sweep-=.044*release;
+ sweep=mix(sweep,.13+.05*sin(2.2*angle+.075*curtainTime),.83*belt);
+ fanWidth*=1.-.31*belt;
+ fold+=.75*belt*side;
+ float sheetHeight=.12+.074*bass+.50*belt;
+ // Below every possible hem the remaining exponential is subpixel.
+ if(y<sweep+min(0.,sheetHeight-fanWidth)-.12)return base;
+ float fringe=41.*angle+5.*sin(fold);
+ float pleat=.5+.5*cos(2.1*fold-.16*curtainTime);
+ float shade=soundShape.y;
+ vec3 lowerDye=vec3(.055,.59,.39)+vec3(.035,-.036,-.16)*shade;
+ vec3 upperDye=vec3(.42,.13,.52)+vec3(.21,-.07,.065)*shade;
+ // As the drop crosses the folds their illuminated faces turn ice-blue and orchid.
+ lowerDye+=vec3(.14,.29,.21)*sungFold;
+ lowerDye+=vec3(.12,.25,.50)*opening+vec3(.015,.13,.27)*kickFold;
+ upperDye+=vec3(.42,.09,.32)*opening;
+ upperDye+=vec3(.15,.028,.10)*flick+vec3(.31,.035,.23)*pinch;
+ float lastArc=sweep;
+ for(int i=0;i<8;i++){
+  float k=float(i+1)*.125;
+  float arc=sweep+sheetHeight*k+fanWidth*k*sin(fold+2.4*k);
+  float d=y-arc,center=y-.5*(lastArc+arc);
+  // Fill the sheet between adjacent folds. Turned edges gather light.
+  float span=.5*abs(arc-lastArc);
+  float sheet=1.-smoothstep(span,span+.014,abs(center));
+  float silk=exp(-max(0.,d)*(14.-4.*pleat))*smoothstep(-.016,.016,d);
+  float threads=.5+.5*sin(fringe+2.7*k-5.*d+treble*(2.+9.*d)*sin(7.*angle+3.*k));
+  float fibers=threads*threads;
+  vec3 dye=mix(lowerDye,upperDye,smoothstep(.22,1.,k))*(1.+belt*(.40+.45*k));
+  base+=dye*((.12+.17*pleat+.24*opening)*sheet+
+             (.13+.14*treble+.18*opening)*silk*(.22+.78*fibers))*(.77+.38*wave);
+  lastArc=arc;
+ }
+ float hem=exp(-abs(y-sweep)*120.);
+ base+=vec3(.19,.75,.53)*hem*(.22+.21*bass+.48*opening+.42*flick+.39*tail+.93*kickFold);
+ return base;
+}
+float cirqueTrace(vec3 eye,vec3 ray,float limit,out bool hit,out float surfaceHeight){
+ float t=.04; hit=false;surfaceHeight=0.;
+ // Bound every ridge for this audio frame. Beyond this plane an ascending
+ // ray can no longer reach rock, including a lifted crater lip.
+ float phrase=.76*crownGesture.x+.88*crownGesture.z+.27*crownGesture.y;
+ float pulse=tunnelHits.y*exp(-1.4*tunnelHits.x)+.65*tunnelHits.w*exp(-1.4*tunnelHits.z);
+ // The five ridge weights sum to less than 1.76; the unstruck lip adds .38.
+ float ceiling=min(17.,7.43+1.44*crownGesture.x+1.9*pulse+3.85*phrase);
+ for(int i=0;i<106;i++){
+  vec3 p=eye+t*ray;
+  if(t>limit || (ray.y>0. && p.y>ceiling))break;
+  float gap=p.y-cirqueTraceHeight(p.xz);
+  // Resolve the silhouette against the original folds when a ray reaches rock.
+  if(gap<.033+.0014*t){
+   surfaceHeight=cirqueRock(p.xz);
+   gap=p.y-surfaceHeight;
+  }
+  if(gap<.012+.0014*t){hit=true;break;}
+  t+=clamp(.36*gap,.023,2.5);
+ }
+ return t;
+}
+float cirqueReturnFront(float z){
+ float offset=z-valleyTravel-(37.-29.*valleyReturn.y);
+ return valleyReturn.z*(1.-smoothstep(.5,7.,abs(offset)))
+        *smoothstep(0.,.14,valleyReturn.y)*(1.-smoothstep(1.32,1.62,valleyReturn.y));
+}
+vec3 cirqueStone(vec3 p,float t,float h){
+ float e=.012+.0016*t;
+ vec3 n=normalize(vec3(h-cirqueRock(p.xz+vec2(e,0.)),e,h-cirqueRock(p.xz+vec2(0.,e))));
+ vec3 light=normalize(vec3(-.56,.49,.67));
+ vec3 mineral=texture2D(opalPlate,p.xz*.084+p.y*vec2(.14,-.16)).rgb;
+ float cut=.5+.5*sin(13.*p.y+.87*p.x+1.6*sin(.7*p.z));
+ vec3 slate=mix(vec3(.035,.066,.105),.20+.41*mineral,smoothstep(.55,.94,n.y));
+ vec3 albedo=slate+mineral*(.19+.18*cut);
+ float lit=max(0.,dot(n,light));
+ float glow=pow(cut,18.)*smoothstep(.35,.92,1.-n.y);
+ float shade=clamp(.6+.42*(p.y+1.9-cirqueTraceHeight(p.xz+light.xz*2.4)),.16,1.);
+ vec3 col=albedo*(vec3(.27,.41,.63)+vec3(1.78,.91,.53)*lit*shade);
+ float response=cirqueSeamResponse(p.xz);
+ col+=glow*(.14+.38*response*crownGesture.z)*vec3(.90,.31,.07);
+ float surge=cirqueReturnFront(p.z);
+ col+=surge*(.15+.80*cut*cut)*mix(vec3(.10,.61,.92),vec3(.95,.44,.66),n.y);
+ float radius=cirqueAtlas(p.xz).a;
+ if(radius<.92){
+  // The previous front finishes crossing the bowl even when a new kick arrives.
+  vec2 age=tunnelHits.xz;
+  vec2 progress=clamp(age/.34,0.,1.);
+  vec2 front=.06+.64*progress*(2.-progress);
+  vec2 strength=response*tunnelHits.yw*mix(vec2(.62),vec2(1.),smoothstep(vec2(0.),vec2(.035),age))
+               *(1.-smoothstep(vec2(.33),vec2(.62),age));
+  vec2 distanceToFront=abs(radius-front);
+  vec2 ribbon=1.-smoothstep(vec2(.014),vec2(.092),distanceToFront);
+  float wave=min(1.2,dot(ribbon,strength));
+  float mineralLight=.38+.62*cut;
+  col+=wave*mineralLight*mix(vec3(.14,.74,1.05),vec3(1.7,.75,.39),
+                             smoothstep(.30,.70,radius));
+  float seam=1.-smoothstep(.018,.12,abs(radius-.70));
+  if(seam>0.){
+   vec2 q=cirqueBowl(p.xz,cirqueChannel(p.z));
+   float angle=atan(q.y,q.x)-.4*q.y;
+   vec2 arc=smoothstep(vec2(-.4),vec2(.91),cos(angle-7.*age));
+   float arrival=dot(strength*arc,smoothstep(vec2(.54),vec2(.70),front));
+   float ice=response*auroraEdges.y*(.45+.55*cut);
+   col+=seam*(vec3(.18,.62,.69)*(.19+.75*ice)+arrival*vec3(1.55,.66,.34));
+  }
+ }
+ return mix(col,vec3(.34,.22,.28),1.-exp(-.021*t));
+}
+uniform sampler2D sunShafts;
+vec3 cirqueRays(vec4 layers,float depth){
+ // Clip the accumulated light to the real rock or water intersection.
+ vec4 path=clamp((depth-vec4(0.,5.,13.,27.))/vec4(5.,8.,14.,23.),0.,1.);
+ return vec3(1.,.68,.35)*dot(layers,path);
+}
+// Continue the crater front across the river by tilting its reflected ray.
+vec2 cirqueWaterPulse(float across,float z,float side,vec2 front,vec2 power){
+ vec2 q=cirqueBankBowl(across,z,side);
+ float r=length(q);
+ vec2 delta=clamp((r-front)*5.5,-1.,1.);
+ vec2 envelope=1.-delta*delta;
+ float slope=dot(4.*delta*envelope*envelope,power);
+ float fade=(1.-smoothstep(1.12,1.55,abs(q.y)))/(1.+.45*r*r);
+ return vec2(side*q.x,.84*q.y)*(.095*fade*slope/max(r,.15));
+}
+// World-space ice chips share the primary ray's rock/water depth.
+vec3 cirqueDrift(vec3 eye,vec3 ray,float depth){
+ if(ray.z<.12)return vec3(0.);
+ vec3 light=vec3(0.);
+ // Intersect the visible ray with the vertical band occupied by chips and halos.
+ float nearT=.55,farT=min(depth,13.4);
+ if(abs(ray.y)>.00001){
+  vec2 span=(vec2(.015,2.62)-eye.y)/ray.y;
+  nearT=max(nearT,min(span.x,span.y));
+  farT=min(farT,max(span.x,span.y));
+ }
+ if(farT<nearT)return light;
+ float start=floor((eye.z+nearT*ray.z)/3.4),air=auroraEdges.y;
+ for(int j=0;j<5;j++){
+  float layer=start+float(j);
+  vec3 wind=skySeed(vec2(layer,19.));
+  float z=(layer+.22+.56*wind.z)*3.4;
+  float t=(z-eye.z)/ray.z;
+  // Layers are in increasing depth order; the fade reaches zero at 13.4.
+  if(t>farT)break;
+  if(t<nearT)continue;
+  vec2 point=eye.xy+t*ray.xy;
+  float flow=cirqueFlow();
+  float gust=.25*sin(flow*.69+layer)+.16*sin(flow*.31+z);
+  float lane=(point.x-cirqueChannel(z)-gust)/2.4;
+  vec3 seed=skySeed(vec2(floor(lane),layer));
+  vec2 q=vec2((fract(lane)-(.23+.54*seed.x))*2.4,
+              point.y-(.34+1.95*seed.y+.15*sin(flow*.78+6.*seed.z)+.15*air*seed.z));
+  float radius=.019+.035*seed.z;
+  if(dot(q,q)>10.*radius*radius)continue;
+  float spin=.83*flow+6.28*seed.y;
+  vec2 axis=vec2(cos(spin),sin(spin));
+  q=vec2(dot(q,axis),dot(q,vec2(-axis.y,axis.x)))/radius;
+  float face=abs(q.x)*2.2+max(q.y,-1.72*q.y);
+  float aa=clamp(1.8*t/(size.y*radius),.04,.8);
+  float shard=1.-smoothstep(1.-aa,1.+aa,face);
+  float glint=smoothstep(.52,.98,abs(axis.x))*(.25+1.7*air);
+  vec3 facet=mix(vec3(.12,.33,.45),vec3(1.15,.83,.60),smoothstep(-.06,.06,q.x));
+  float fade=smoothstep(.55,1.65,t)*(1.-smoothstep(9.,13.4,t))*smoothstep(0.,.15,depth-t);
+  light+=fade*(shard*facet*(.48+glint)+vec3(.17,.49,.61)*glint*exp(-1.8*dot(q,q)));
+ }
+ return light;
+}
+// Local steam columns in river coordinates. Clip each horizontal cylinder
+// against the first opaque surface before sampling its rising density.
+float cirqueSteam(vec3 eye,vec3 ray,float depth){
+ float end=min(23.,depth);
+ float horizontal=dot(ray.xz,ray.xz);
+ if(end<.06 || horizontal<.01 || ray.z<=0.)return 0.;
+ float cell=floor((eye.z-1.9)/13.);
+ float mass=0.;
+ float trailingAir=musicAt(-.30).b;
+ for(int j=0;j<3;j++){
+  float id=cell+float(j);
+  vec3 seed=skySeed(vec2(id,81.));
+  float z=(id+.20+.59*seed.y)*13.;
+  if(z-1.9>eye.z+end*ray.z)break;
+  float bank=mix(-1.,1.,step(.5,seed.x));
+  vec2 vent=vec2(cirqueChannel(z)+bank*(2.7+1.1*seed.z),z);
+  vec2 delta=vent-eye.xz;
+  float mid=dot(delta,ray.xz)/horizontal;
+  vec2 closest=delta-mid*ray.xz;
+  float chord=3.61-dot(closest,closest);
+  if(chord<=0.)continue;
+  float halfT=sqrt(chord/horizontal);
+  float lo=max(.06,mid-halfT),hi=min(end,mid+halfT);
+  if(hi<=lo)continue;
+  float base=max(.0,cirqueTraceHeight(vent))-.06;
+  float tall=2.9+1.3*seed.x;
+  float clock=cirqueFlow()*(.82+.28*seed.y)+id*3.7;
+  vec2 power=max(vec2(0.),bank*steamBursts.yw);
+  vec2 front=.05+(.83+.19*seed.y)*steamBursts.xz;
+  vec2 widthH=.21+.14*min(front,vec2(1.6));
+  for(int k=0;k<5;k++){
+   float t=mix(lo,hi,(float(k)+.5)*.2);
+   vec3 point=eye+t*ray;
+   float h=(point.y-base)/tall;
+   if(h<=0. || h>=1.65)continue;
+   vec2 pulse=power*(1.-smoothstep(.15*widthH,widthH,abs(h-front)));
+   float jet=max(pulse.x,pulse.y)*(1.-smoothstep(1.23,1.65,h));
+   float quiet=1.-smoothstep(.52,1.,h);
+   if(quiet+jet<=0.)continue;
+   vec2 offset=point.xz-vent;
+   offset-=h*vec2(.59+.34*sin(5.*h-clock),.26*cos(5.*h-clock));
+   float width=.14+.88*min(h,1.)+.32*jet;
+   vec2 q=offset/width;
+   float r2=dot(q,q);
+   if(r2>3.5)continue;
+   vec2 field=vec2(1.7*offset.x+.9*offset.y,1.8*(point.y-base)-clock);
+   float roll=skyMist(field+seed.xy*13.);
+   float wisps=skyMist(2.6*field+vec2(2.7*roll,-1.4*roll));
+   float density=smoothstep(.23,.78,.60*roll+.40*wisps)*exp(-1.22*r2);
+   mass+=density*smoothstep(0.,.065,h)*(quiet+(2.15+.50*trailingAir)*jet)
+          *(hi-lo)*.2*(1.-smoothstep(16.,23.,t));
+  }
+ }
+ return 1.-exp(-1.15*mass);
+}
+vec3 fractalCirque(vec2 uv){
+ vec3 eye,ray;cirqueCamera(uv,eye,ray);
+ vec2 shaftUV=.5+.5*uv*vec2(size.y/size.x,1.);
+ vec4 mist=texture2D(sunShafts,shaftUV);
+ float water=ray.y<-.001?-eye.y/ray.y:10000.;
+ bool hit;float surfaceHeight;
+ float t=cirqueTrace(eye,ray,min(74.,water),hit,surfaceHeight);
+ float depth=hit?t:min(water,74.);
+ vec3 airLight=cirqueRays(mist,depth)+cirqueDrift(eye,ray,depth);
+ float backlight=smoothstep(-.3,.8,dot(ray,valleySun()));
+ float steam=cirqueSteam(eye,ray,depth)*mix(.28,.49,backlight);
+ vec3 vapor=mix(vec3(.48,.65,.72),vec3(.91,.76,.60),backlight);
+ airLight=airLight*(1.-steam)+steam*vapor;
+ if(hit)return cirqueStone(eye+t*ray,t,surfaceHeight)*(1.-steam)+airLight;
+ if(water>74.)return cirqueSky(ray)*(1.-steam)+airLight;
+ vec3 p=eye+water*ray;
+ float flow=cirqueFlow();
+ float rip=.5+.5*sin(4.7*p.z+2.1*p.x-2.*flow+1.25*sin(1.3*p.x+.8*p.z));
+ vec2 age=tunnelHits.xz;
+ vec2 waterAge=max(age-.34,0.);
+ vec2 front=.70+3.7*waterAge;
+ vec2 power=tunnelHits.yw*smoothstep(vec2(0.),vec2(.055),waterAge)
+            *(1.-smoothstep(vec2(.37),vec2(.63),waterAge));
+ vec2 tilt=vec2(.036*sin(2.1*p.x+p.z+.58*flow),(.052+.028*crownGesture.x)*(rip-.5)+.018*sin(p.x-2.*flow));
+ if(max(power.x,power.y)>.001){
+  // Give each strong kick a steeper face while its wave is still near the bank.
+  vec2 accent=smoothstep(vec2(.65),vec2(.95),tunnelHits.yw);
+  power*=1.+.26*accent*(1.-smoothstep(vec2(.18),vec2(.50),waterAge));
+  float across=p.x-cirqueChannel(p.z);
+  tilt+=cirqueWaterPulse(across,p.z,-1.,front,power)+cirqueWaterPulse(across,p.z,1.,front,power);
+ }
+ // Bend the nearby reflection into a steep moving face at the same instant as the sky.
+ tilt.y+=.15*hardAccent*(rip-.4)*(1.-smoothstep(2.,13.,water));
+ float tide=cirqueReturnFront(p.z);
+ tilt+=tide*vec2(.042*sin(p.x+.18*p.z),.12);
+ vec2 noteAge=riffHits.xz,notes=riffHits.yw;
+ vec2 envelope=abs(notes)*smoothstep(vec2(0.),vec2(.025),noteAge)*(1.-smoothstep(vec2(.13),vec2(.38),noteAge));
+ float noteLight=0.;
+ if(max(envelope.x,envelope.y)>.001){
+  vec2 across=(p.x-cirqueChannel(p.z))-sign(notes)*.92;
+  vec2 dz=(p.z-eye.z)-7.6+12.*noteAge+.43*across*across;
+  vec2 face=exp(-10.*dz*dz-.38*across*across)*envelope;
+  noteLight=face.x+face.y;
+  tilt.y+=.20*dot(face,clamp(dz*4.,-1.,1.));
+ }
+ vec3 n=normalize(vec3(tilt.x,1.,tilt.y));
+ vec3 rr=reflect(ray,n);float tr=cirqueTrace(p+vec3(0.,.045,0.),rr,36.,hit,surfaceHeight);
+ vec3 refl=hit?cirqueStone(p+.045*vec3(0.,1.,0.)+tr*rr,tr,surfaceHeight):cirqueSky(rr);
+ float fres=.23+.72*pow(1.-max(0.,dot(n,-ray)),3.);
+ return airLight+(1.-steam)*(mix(vec3(.009,.043,.063),refl,fres)+vec3(.18,.48,.49)*pow(rip,18.)*.12+noteLight*(.80+.52*rip)*vec3(.48,1.18,1.26));
+}
 vec3 scene(float id,vec2 p){
+ if(id==8.)return fractalCirque(p);
  if(id==7.)return nacre(p);
  if(id==6.)return descent(p);
  if(id==5.){
@@ -831,8 +1333,46 @@ vec2 exitPoint(float id){
  }
  return vec2(min(.91,.76*size.x/size.y),.46);
 }
+// Intersect one translucent auroral fold with the moving view ray. Its
+// projected speed increases as its own plane approaches the eye.
+vec3 passageSilk(vec2 slope,float travel,float depth,float side){
+ float distanceToPlane=depth-travel;
+ if(distanceToPlane<=0.)return vec3(0.);
+ vec2 sheet=slope*distanceToPlane;
+ float curve=.112*sin(4.1*sheet.y+.31*time+side)+.085*sin(7.3*sheet.y-.23*time);
+ float across=side*sheet.x-.20-side*curve-.18*sheet.y;
+ float envelope=exp(-abs(across)*19.);
+ float filament=.5+.5*cos(94.*across+2.6*sin(4.5*sheet.y+.36*time));
+ float fibers=filament*filament;
+ float light=envelope*(.26+.69*fibers+.24*auroraEdges.y*fibers);
+ float appear=smoothstep(.16,.46,travel)*smoothstep(0.,.12,distanceToPlane);
+ return mix(vec3(.11,.70,.49),vec3(.45,.16,.71),.5+.5*side)*light*appear;
+}
 vec3 flyBetween(float id,float nextId,vec2 ray,float phase){
  float travel=smoothstep(0.,1.,phase);
+ if(id==8.){
+  // Approach the gap between two moving sheets in sky coordinates. The near
+  // sheet passes the sides of the camera while the far world fills the gap.
+  vec3 eye,dir;cirqueCamera(ray,eye,dir);
+  vec2 slope=dir.xy/max(.15,dir.z)-curtainAim();
+  vec2 at=slope*(1.-travel);
+  float bend=.14*sin(4.6*at.x+.46*time)-.16*at.x;
+  float height=at.y+bend*(1.-travel);
+  float width=.012+(.19+.021*auroraEdges.x-.024*curtainLead)*travel;
+  float mouth=length(vec2(at.x*.55,height*(1.35+.30*cos(4.*at.x))));
+  float lip=mouth-width;
+  float reveal=smoothstep(.04,.22,travel)*(1.-smoothstep(-.023,.023,lip));
+  vec3 view=vec3(0.);
+  if(reveal<1.)view=fractalCirque(ray);
+  if(reveal>0.){
+   vec2 through=ray*(.72+.28*travel)+.14*(1.-travel)*vec2(sin(.48*time),1.);
+   view=mix(view,scene(nextId,through),reveal);
+  }
+  view+=passageSilk(slope,travel,.74,-1.)+passageSilk(slope,travel,.95,1.);
+  float threads=.5+.5*cos(43.*at.x+8.*height+.65*time);
+  float glow=exp(-abs(lip)*32.)*smoothstep(.04,.28,travel)*(1.-smoothstep(.79,1.,travel));
+  return view+glow*(.22+.44*threads+.22*band.z)*mix(vec3(.12,.85,.60),vec3(.57,.18,.84),smoothstep(-.07,.07,height));
+ }
  if(chromPassage && id==5. && nextId==4.){
   // Shallow teeth occlude the approaching ribbon until the camera clears them.
   vec4 wall=texture2D(vortexView,.5+.5*ray*vec2(size.y/size.x,1.));
@@ -872,6 +1412,9 @@ vec3 flyBetween(float id,float nextId,vec2 ray,float phase){
 }
 void main(){
  vec2 p=(2.*gl_FragCoord.xy-size)/size.y;
+#ifdef CIRQUE_ONLY
+ vec3 col=fractalCirque(p);
+#else
  float section=floor(showBeat/16.);
  float progress=mod(showBeat,16.);
  float id=1.+mod(section,4.);
@@ -889,14 +1432,17 @@ void main(){
   }
   col=scene(id,p);
  }
+#endif
  float grain=fract(sin(dot(mod(gl_FragCoord.xy,251.),vec2(12.9898,78.233)))*43758.5453);
  // Preserve linear highlights in the WebGL 1 RGBA8 scene texture.
+#ifndef CIRQUE_ONLY
  if(flight>.5){
   col=max(col,vec3(0.));
   vec3 encoded=col/(1.+col);
   gl_FragColor=vec4(encoded+(grain-.5)/255.*smoothstep(0.,.012,encoded),1.);
   return;
  }
+#endif
  gl_FragColor=vec4(pow(1.-exp(-col*1.35),vec3(.82))+(grain-.5)*.017,1.);
 }
 </script><script>
@@ -1208,7 +1754,10 @@ function createTunnelRoute() {
  const clamp = (x,lo,hi) => Math.max(lo,Math.min(hi,x));
  const mix = (a,b,t) => a+(b-a)*t;
  const wrap = x => x-repeat*Math.floor((x+.5*repeat)/repeat);
- const key = (node,axis,step) => addScaled(node,axes[axis],step).join(',');
+ // Compared nodes are at most 26 grid steps apart (24 remembered plus two exits).
+ // A stride of 64 separates all three axes within that neighbourhood.
+ const nodeKey = node => (node[0]+64*node[1]+4096*node[2])/cell;
+ const axisKeys = [1,-1,64,-64,4096,-4096];
  const energyTimes = [1.6,2.4,1.3,9];
 
  // The bend has collinear first and second derivatives at each end.
@@ -1251,7 +1800,7 @@ function createTunnelRoute() {
   average=[0,0,0,.27];
   previousAudio=average.slice();
   turnIndex=0;
-  recentNodes=['0,0,0'];
+  recentNodes=[0];
   pendingTurn=undefined;
   straightCount=automaticBends=0;
   verticalGap=4;
@@ -1267,6 +1816,7 @@ function createTunnelRoute() {
   if(turnIndex<intro.length&&intro[turnIndex]!==(incoming^1))return intro[turnIndex];
   if(automaticBends>=4)return incoming;
   const candidates=[];
+  const origin=nodeKey(node);
   const [kick,mids,hats]=average;
   const verticalMood=clamp(.52*mids+1.4*hats,0,1);
   for(let axis=0;axis<axes.length;axis++){
@@ -1276,9 +1826,12 @@ function createTunnelRoute() {
    if(axis===incoming)weight=1.35*(1-0.45*clamp(2.6*kick,0,1))/(1+1.8*straightCount);
    else if(vertical)weight=(.42+1.75*verticalMood)*(.36+.64*clamp(verticalGap/3,0,1));
    else weight=.8+1.4*kick;
-   const oldIndex=recentNodes.indexOf(key(node,axis,cell));
-   const onward=axes.reduce((count,_,next)=>count+Number(
-    next!==(axis^1)&&!recentNodes.includes(key(addScaled(node,axes[axis],cell),next,cell))),0);
+   const neighbor=origin+axisKeys[axis];
+   const oldIndex=recentNodes.indexOf(neighbor);
+   let onward=0;
+   if(oldIndex<0)for(let next=0;next<axisKeys.length;next++){
+    if(next!==(axis^1) && !recentNodes.includes(neighbor+axisKeys[next]))onward++;
+   }
    candidates.push({axis,weight:weight*(.45+.11*onward),oldIndex});
   }
   const fresh=candidates.filter(candidate=>candidate.oldIndex<0);
@@ -1307,7 +1860,7 @@ function createTunnelRoute() {
   const {endTime,node,incoming,exit,outgoing,normal,right,up,manual}=leg;
   const nextNode=addScaled(node,exit,cell);
   turnIndex++;
-  recentNodes.push(nextNode.join(','));
+  recentNodes.push(nodeKey(nextNode));
   if(recentNodes.length>24)recentNodes.shift();
   straightCount=outgoing===incoming?straightCount+1:0;
   automaticBends=!manual&&outgoing!==incoming?automaticBends+1:0;
@@ -1323,7 +1876,7 @@ function createTunnelRoute() {
   return true;
  }
 
- function sample(time,accents,trackRevision){
+ function advance(time,accents,trackRevision){
   if(revision!==trackRevision||time<previousTime)reset(trackRevision);
   if(time>previousTime){
    const kick=clamp(accents[0],0,1), mids=clamp(accents[1],0,1), hats=clamp(accents[2],0,1);
@@ -1352,6 +1905,8 @@ function createTunnelRoute() {
    previousAudio=audio;
   }
 
+ }
+ function pose(time){
   const distance=(time-leg.startTime)*speed;
   let {forward,right,up}=leg;
   let position;
@@ -1368,7 +1923,7 @@ function createTunnelRoute() {
   }
   return {position:position.map(wrap),forward,right,up,mood:average[3]};
  }
- return {sample,requestTurn};
+ return {advance,pose,requestTurn};
 }
 
 function nextMusicAccent(groove,after){
@@ -1436,6 +1991,8 @@ void main(){
  gl_Position=vec4(pos,0.,1.);
 }`;
  function makeProgram(fragmentSource,uniforms,vertex=vertexSource){
+  const scoreSlot=fragmentSource.match(/\/\/ MUSIC_TIMELINE_UNIT (\d+)/);
+  if(scoreSlot)fragmentSource=fragmentSource.replace(scoreSlot[0],musicTimelineGLSL);
   function compile(type,source){
    const shader=gl.createShader(type);
    gl.shaderSource(shader,source);
@@ -1455,13 +2012,36 @@ void main(){
   if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
   return {
    program,
+   section:gl.getUniformLocation(program,'sectionSpread'),
+   riff:gl.getUniformLocation(program,'riffHits'),
+   voice:gl.getUniformLocation(program,'vocalShape'),
+   vocalPeak:gl.getUniformLocation(program,'vocalPeak'),
+   score:scoreSlot?{unit:Number(scoreSlot[1]),texture:gl.getUniformLocation(program,'musicTimeline'),future:gl.getUniformLocation(program,'musicFuture')}:null,
    uniforms:Object.fromEntries(uniforms.map(name=>[name,gl.getUniformLocation(program,name)])),
   };
  }
  const tunnelSource=el('tunnel-frag').textContent;
- const scenePass=stormOnly?null:makeProgram(el('frag').textContent.replace('// SHARED_TUNNEL',tunnelSource),['fogVolume','chromPassage','grainTone','impactTrail','musicCue','wholeFracture','starChart','chartSize','featuredStars','tourScenes','tunnelHits','vortexView','hasVortex','size','time','band','accents','percussion','wallAges','showBeat','flight','camPos','camForward','camRight','camUp','mood','rave']);
+ // The direct and reflected rays together can reach 110 units. Camera yaw
+ // keeps their backward reach under 75, even for off-axis transition rays.
+ // WebGL 1 requires power-of-two dimensions for the repeating row texture.
+ const bedWidth=gl2?960:1024,bedRows=gl2?3072:4096;
+ const bedSource=el('cirque-bed').textContent;
+ const viewSource='#define BED_WIDTH '+bedWidth+'.\n#define BED_ROWS '+bedRows+'.\n'+el('cirque-view').textContent;
+ const sceneSource=el('frag').textContent.replace('// SHARED_TUNNEL',tunnelSource).replace('// SHARED_CIRQUE_BED',bedSource).replace('// SHARED_CIRQUE_VIEW',viewSource);
+ const scenePass=stormOnly?null:makeProgram(sceneSource,['steamBursts','curtainLead','hardAccent','soundShape','curtainFlight','valleyTravel','sunShafts','bedAtlas','opalPlate','crownGesture','auroraEdges','auroraEcho','valleyReturn','fogVolume','chromPassage','ribbonBands','ribbonAttacks','laserImpact','grainTone','impactTrail','musicCue','wholeFracture','starChart','chartSize','featuredStars','tourScenes','tunnelHits','vortexView','hasVortex','size','time','band','accents','percussion','wallAges','showBeat','flight','camPos','camForward','camRight','camUp','mood','rave']);
  const u=scenePass?.uniforms;
+ const cirquePass=gallery?makeProgram('#define CIRQUE_ONLY\n'+sceneSource,
+  ['steamBursts','curtainLead','hardAccent','soundShape','curtainFlight','valleyTravel','sunShafts','bedAtlas','opalPlate','crownGesture','auroraEdges','auroraEcho','valleyReturn','band','percussion','tunnelHits','size','time']):null;
  const bindSky=stormOnly?null:await createPragueSky(gl);
+ let opalTexture=null;
+ if(gallery){
+  const plate=new Image();plate.src='opal.jpg';await plate.decode();
+  opalTexture=gl.createTexture();gl.activeTexture(gl.TEXTURE5);gl.bindTexture(gl.TEXTURE_2D,opalTexture);
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGB,gl.RGB,gl.UNSIGNED_BYTE,plate);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.MIRRORED_REPEAT);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.MIRRORED_REPEAT);
+  gl.generateMipmap(gl.TEXTURE_2D);
+ }
  let fogTexture=null,fogPass=null;
  if(!(passage || stormOnly || chromeOnly || auroraOnly)){
   fogPass=makeProgram(el('meeting-fog').textContent,['size','clock','plate']);
@@ -1495,17 +2075,25 @@ void main(){
 precision highp float;
 #define VYBOJ_CAMERA_INPUT
 ${concert?'':'#define VESPER_MELT_EXIT'}
+#define VESPER_ATTACKS
+uniform vec3 uMusicalAttack;
+uniform vec2 vocalShape;
+uniform float vocalPeak;
 uniform float iTime,uTravel;
 uniform vec3 iResolution;
 uniform vec4 uOrbit;
 uniform highp sampler2D iChannel0,nextView;
 ${meltCode}
-out vec4 result;void main(){mainImage(result,gl_FragCoord.xy);}`,['iTime','iResolution','uOrbit','iChannel0','nextView','uTravel'],vertex300);
+out vec4 result;void main(){mainImage(result,gl_FragCoord.xy);}`,['iTime','iResolution','uOrbit','iChannel0','nextView','uTravel','uMusicalAttack'],vertex300);
   const vortexSource=(sprayDefine='')=>`#version 300 es
 precision highp float;
 precision highp int;
 ${sprayDefine}
 #define VYBOJ_VORTEX_ONLY
+#define VESPER_ATTACKS
+uniform vec3 uMusicalAttack;
+uniform vec2 vocalShape;
+uniform float vocalPeak;
 #define VYBOJ_CAMERA_INPUT
 #define VESPER_PASSAGE
 ${concert && !passage?'#define VESPER_CONCERT':''}
@@ -1576,13 +2164,17 @@ void main(){
    gl.bindFramebuffer(gl.FRAMEBUFFER,null);
   }
   const renderSource=vortexSource(sprayPass?'#define VESPER_CACHED_SPRAY':'');
-  vortexPass=makeProgram(renderSource,['uAscent','uDoorTravel','uDoorView','uStormCamera','swarmBirths','swarmPower','tunnelHits','iTime','time','iResolution','band','percussion','uPassageClock','uSongBands','uOrbit','uVortexShot','iChannel0','iChannel1','uJawStage','uJawExit'],vertex300);
+  vortexPass=makeProgram(renderSource,['uMusicalAttack','uAscent','uDoorTravel','uDoorView','uStormCamera','swarmBirths','swarmPower','tunnelHits','iTime','time','iResolution','band','percussion','uPassageClock','uSongBands','uOrbit','uVortexShot','iChannel0','iChannel1','uJawStage','uJawExit'],vertex300);
   if(!stormOnly)jawMotionPass=makeProgram(`#version 300 es
 precision highp float;precision highp int;
 uniform highp sampler2D iChannel0,iChannel1;
+#define VESPER_ATTACKS
+uniform vec3 uMusicalAttack;
+uniform vec2 vocalShape;
+uniform float vocalPeak;
 uniform float iTimeDelta;uniform int iFrame;
 ${motionCode}
-out vec4 result;void main(){mainImage(result,gl_FragCoord.xy);}`,['iChannel0','iChannel1','iTimeDelta','iFrame'],vertex300);
+out vec4 result;void main(){mainImage(result,gl_FragCoord.xy);}`,['iChannel0','iChannel1','iTimeDelta','iFrame','uMusicalAttack'],vertex300);
  }
 
  const postHeader=`
@@ -1691,6 +2283,11 @@ void main(){
   gl.bindFramebuffer(gl.FRAMEBUFFER,target?.framebuffer??null);
   gl.viewport(0,0,target?.width??canvas.width,target?.height??canvas.height);
   gl.useProgram(pass.program);
+  if(pass.section!==null)gl.uniform1f(pass.section,frameSection);
+  if(pass.riff!==null)gl.uniform4fv(pass.riff,frameRiff);
+  if(pass.voice!==null)gl.uniform2f(pass.voice,frameVoice[0],frameVoice[1]);
+  if(pass.vocalPeak!==null)gl.uniform1f(pass.vocalPeak,frameVoice[2]??0);
+  if(pass.score)musicTimeline.bind(pass.score.texture,pass.score.future,pass.score.unit);
  }
  function bindInput(texture,location,unit=0){
   gl.activeTexture(gl.TEXTURE0+unit);
@@ -1698,6 +2295,92 @@ void main(){
   gl.uniform1i(location,unit);
  }
  function drawTriangle(){gl.drawArrays(gl.TRIANGLES,0,3);}
+ // A rolling atlas stores the static rock bed. Sound-driven waves are still
+ // evaluated per frame on both the primary ray and the reflected ray.
+ const bedTarget=gallery?createTarget():null;
+ const bedPass=gallery?makeProgram(`precision highp float;
+ uniform float rowOffset;
+ ${bedSource}
+ void main(){
+  float column=gl_FragCoord.x-${bedWidth/2}.;
+  float x=min(abs(column),320.)*.05+max(abs(column)-320.,0.)/1.5;
+  vec2 pos=vec2(sign(column)*x,(gl_FragCoord.y+rowOffset)/16.);
+  vec2 bed=cirqueBed(pos);
+  float code=(bed.x+2.)*(255./16.);
+  float radius=min(1.,length(cirqueBowl(pos,cirqueChannel(pos.y))));
+  gl_FragColor=vec4(floor(code)/255.,fract(code),bed.y,radius);
+ }`,['rowOffset']):null;
+ const raysTarget=gallery?createTarget():null;
+ const raysPass=gallery?makeProgram(`precision highp float;
+ varying vec2 uv;
+ uniform float time,aspect;
+ uniform vec4 crownGesture,tunnelHits;
+ ${bedSource}
+ ${viewSource}
+ float airLight(vec3 p,vec3 sun){
+  // Samples along the actual sunlight direction; a high lip blocks a shaft.
+  float clearance=8.;
+  for(int j=0;j<5;j++){
+   float d=1.4+float(j)*(1.8+.72*float(j));
+   vec3 q=p+d*sun;
+   clearance=min(clearance,q.y-cirqueTraceHeight(q.xz));
+   if(clearance<=-.38)return 0.;
+  }
+  float lit=smoothstep(-.38,.70,clearance);
+  // A broken cloud bank above the valley gives the light finite-width beams.
+  vec2 cloud=p.xz+sun.xz*((12.-p.y)/sun.y);
+  float gap=sin(dot(cloud,vec2(.19,.11))+.12*cirqueFlow()+.86*sin(.16*cloud.y))
+           +.46*sin(dot(cloud,vec2(-.24,.31)));
+  return lit*smoothstep(-.49,.75,gap)*exp(-.19*max(p.y-.7,0.));
+ }
+ void main(){
+  vec3 eye,ray;cirqueCamera((2.*uv-1.)*vec2(aspect,1.),eye,ray);
+  vec3 sun=valleySun();
+  float forward=.18+.82*pow(max(0.,dot(ray,sun)),3.);
+  vec4 light=vec4(0.);
+  for(int layer=0;layer<4;layer++){
+   float lo=layer==0?0.:layer==1?5.:layer==2?13.:27.;
+   float span=layer==0?5.:layer==1?8.:layer==2?14.:23.;
+   for(int tap=0;tap<3;tap++){
+    float d=lo+(float(tap)+.5)*span/3.;
+    light[layer]+=span*.021*forward*exp(-.038*d)*airLight(eye+d*ray,sun);
+   }
+  }
+  gl_FragColor=light;
+ }`,['curtainFlight','valleyTravel','valleyReturn','time','aspect','crownGesture','tunnelHits','bedAtlas']):null;
+ let firstBedRow=null;
+ function updateBedAtlas(travel,batchRows){
+  // The longest direct plus reflected path is 110 units.
+  const rows=bedRows;
+  // At aspect <= 2 the camera's forward Z is at least .83, so primary rays
+  // travel less than 15 units backward. Reflection plus shading can add at most 39.
+  // This leaves room to fill four units at once, using the original atlas texels.
+  const first=batchRows?Math.floor((travel-68.)/4)*64:Math.floor(travel-76.)*16;
+  if(first===firstBedRow)return;
+  // The wrapped rows in the overlap stay valid when the music clock moves either way.
+  const last=first+rows;
+  const movingBack=firstBedRow!==null && first<firstBedRow;
+  const from=firstBedRow===null || movingBack?first:Math.max(first,firstBedRow+rows);
+  const until=movingBack?Math.min(firstBedRow,last):last;
+  if(firstBedRow===null){
+   resizeTarget(bedTarget,bedWidth,rows);
+   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.REPEAT);
+  }
+  beginPass(bedPass,bedTarget);
+  gl.enable(gl.SCISSOR_TEST);
+  gl.disable(gl.DITHER);
+  for(let row=from;row<until;){
+   const slot=(row%rows+rows)%rows;
+   const count=Math.min(rows-slot,until-row);
+   gl.scissor(0,slot,bedWidth,count);
+   gl.uniform1f(bedPass.uniforms.rowOffset,row-slot);
+   drawTriangle();
+   row+=count;
+  }
+  gl.enable(gl.DITHER);
+  gl.disable(gl.SCISSOR_TEST);
+  firstBedRow=first;
+ }
  const jawBins=new Uint8Array(512);
  let jawSpectrum,jawState=[],jawRead=0,jawFrame=0,jawStamp=-1;
  if(jawMotionPass){
@@ -1708,17 +2391,21 @@ void main(){
   jawState=[createTarget(),createTarget()];
   for(const target of jawState)resizeTarget(target,3,1);
  }
- function advanceJaws(time){
+ function advanceJaws(time,kick,snare,hat){
   if(projectionFrame?.spectrum)jawBins.set(projectionFrame.spectrum);
   else if(projectionFrame){
    const bands=projectionFrame.bands;
    for(let i=0;i<512;i++)jawBins[i]=255*bands[i<5?0:i<62?1:2];
   }else if(fft)for(let i=0;i<512;i++)jawBins[i]=(fft[2*i]+fft[2*i+1])*.5;
+  if(sceneMix[0]!==1 || sceneMix[1]!==1 || sceneMix[2]!==1){
+   for(let i=0;i<jawBins.length;i++)jawBins[i]=Math.min(255,jawBins[i]*sceneMix[i<5?0:i<62?1:2]);
+  }
   const v=jawMotionPass.uniforms;
   beginPass(jawMotionPass,jawState[1-jawRead]);
   bindInput(jawSpectrum,v.iChannel0,0);
   gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,512,1,gl.RED,gl.UNSIGNED_BYTE,jawBins);
   bindInput(jawState[jawRead].texture,v.iChannel1,1);
+  gl.uniform3f(v.uMusicalAttack,kick,snare,hat);
   gl.uniform1i(v.iFrame,jawFrame++);
   gl.uniform1f(v.iTimeDelta,jawStamp<0?0:Math.max(0,time-jawStamp));
   gl.disable(gl.DITHER);drawTriangle();gl.enable(gl.DITHER);
@@ -1857,6 +2544,75 @@ void main(){
  }
  let bendStart=-10,bendRing=0,bendSide=1,bendHeight=1,bendStrength=0,previousSnare=0;
  let crownClock=null,crownAge=0,crownHeight=0,crownPlaying=false;
+ let lastCrownTime=null,crownStride=0;
+ let flightBoost=0,boostDistance=0,valleyTravel=0,hardAccent=0;
+ const crownMotion=new Float32Array(3);
+ const curtainHistory=new Float32Array(12), curtainEcho=new Float32Array(4);
+ let curtainTime=-1,curtainTick=0,curtainBass=0,curtainMid=0,curtainHigh=0;
+ let frameVoice,frameSection=0,frameRiff=quietRiff;
+ const sampleBassReturn=createBassReturn();
+ const classicAttacks=new Float32Array(3);
+ const phraseBands=new Float32Array(3),mixedBands=new Float32Array(3);
+ const mixedVoice=new Float32Array(3),mixedRiff=new Float32Array(4),mixedHits=new Float32Array(4);
+ let sceneMix;
+ const scaleLevel=(value,gain)=>gain===1?value:Math.min(1,value*gain);
+ const anticipateCurtain=createCurtainLead();
+ const ventBursts=createVentBursts();
+ let curtainPressure=0,curtainLevel=0;
+ let phraseFloor=0,phraseWidth=0,phraseShade=0,curtainRevision=-1;
+ let bassHold=0,bassReleased=false,bassTailStart=-10,bassTailStrength=0;
+ function sendCurtain(uniforms,time,bass,mid,high,raw){
+  const level=.42*raw[0]+.35*raw[1]+.23*raw[2];
+  const shade=Math.max(-1,Math.min(1,(.45*raw[1]+.80*raw[2]-.7*raw[0])/(.22+level)*1.65));
+  const energy=.52*bass+.36*mid+.12*high;
+  // Delay the same musical accent across the sky in 150 ms steps.
+  const tick=Math.floor(time*20);
+  if(curtainRevision!==trackRevision || curtainTime<0 || time<curtainTime || time-curtainTime>.6){
+   curtainRevision=trackRevision;
+   bassHold=raw[0];bassReleased=false;bassTailStrength=0;bassTailStart=time-10;
+   phraseFloor=level;phraseWidth=Math.min(1,Math.max(0,(level-.08)*1.4));phraseShade=shade;
+   curtainHistory.fill(mid);curtainTick=tick;
+   curtainBass=bass;curtainMid=mid;curtainHigh=high;
+   curtainPressure=energy;curtainLevel=energy;
+  }
+  const dt=Math.max(0,time-curtainTime);
+  // Compare the current spectrum with the preceding phrase, independently of beat detection.
+  phraseFloor+=(level-phraseFloor)*(-Math.expm1(-dt*.24));
+  const width=Math.max(0,Math.min(1,(level-.08)*1.4+2.15*(level-phraseFloor)));
+  phraseWidth+=(width-phraseWidth)*(-Math.expm1(-dt*(width>phraseWidth?4.6:2.1)));
+  phraseShade+=(shade-phraseShade)*(-Math.expm1(-dt*3.1));
+  // A falling low band can release the hem even when there is no drum onset.
+  bassHold+=(raw[0]-bassHold)*(-Math.expm1(-dt*(raw[0]>bassHold?5.5:1.8)));
+  const bassDrop=bassHold-raw[0];
+  if(bassDrop<.045)bassReleased=false;
+  if(!bassReleased && bassDrop>.12 && time-bassTailStart>.55){
+   bassReleased=true;bassTailStart=time;
+   bassTailStrength=Math.min(1,bassDrop*2.9);
+  }
+  const widthOnPhrase=.28*phraseWidth+.72*frameSection;
+  gl.uniform4f(uniforms.soundShape,widthOnPhrase,phraseShade,Math.min(2,time-bassTailStart),bassTailStrength);
+  curtainBass+=(bass-curtainBass)*(-Math.expm1(-dt*(bass>curtainBass?20:5)));
+  curtainHigh+=(high-curtainHigh)*(-Math.expm1(-dt*(high>curtainHigh?24:7)));
+  curtainLevel+=(energy-curtainLevel)*(-Math.expm1(-dt*5));
+  curtainPressure+=(energy-curtainPressure)*(-Math.expm1(-dt*.78));
+  const pressure=Math.min(1,Math.max(0,(curtainPressure-.12)*1.85));
+  const release=Math.min(1,Math.max(0,(curtainPressure-curtainLevel-.045)*4));
+  const oldMid=curtainMid;
+  curtainMid+=(mid-curtainMid)*(-Math.expm1(-dt*(mid>curtainMid?24:7)));
+  for(let i=curtainTick+1;i<=tick;i++){
+   const f=dt>0?Math.min(1,Math.max(0,(i/20-curtainTime)/dt)):1;
+   curtainHistory[i%12]=oldMid+(curtainMid-oldMid)*f;
+  }
+  curtainEcho[0]=curtainMid;
+  for(let i=1;i<4;i++){
+   const index=tick-3*i,frac=time*20-tick;
+   const a=curtainHistory[((index%12)+12)%12],b=curtainHistory[(((index+1)%12)+12)%12];
+   curtainEcho[i]=a+(b-a)*frac;
+  }
+  curtainTime=time;curtainTick=tick;
+  gl.uniform4fv(uniforms.auroraEcho,curtainEcho);gl.uniform4f(uniforms.auroraEdges,curtainBass,curtainHigh,pressure,release);
+ }
+ let packetTime=-Infinity,projectionTime=-Infinity;
  let pausedView='',concertStart=null,concertRevision=-1,passageClock=null,musicClock=null;
  function frame(now,output=null,portal=null){
   const paused=started&&ctx.state==='suspended';
@@ -1877,19 +2633,59 @@ void main(){
    if(stamp.performanceTime>0)clock=Math.min(clock,stamp.contextTime+Math.max(0,performance.now()-stamp.performanceTime)/1000);
   }
   const remote=projectionFrame;
-  const time=remote?remote.time+Math.min(.15,(performance.now()-remote.received)/1000):started?Math.max(0,clock-trackStart):(now-idleStart)/1000;
-  const levels=remote?remote.bands:readBands();
+  let time=started?Math.max(0,clock-trackStart):(now-idleStart)/1000;
+  if(remote){
+   // A fresh packet can trail our extrapolated frame while its audio timestamp still advances.
+   // Only an actual rewind of the source should rewind the visual clocks and tunnel history.
+   const predicted=remote.time+Math.min(.15,Math.max(0,(performance.now()-remote.received)/1000));
+   projectionTime=remote.time<packetTime?predicted:Math.max(projectionTime,predicted);
+   packetTime=remote.time;time=projectionTime;
+  }else{
+   packetTime=projectionTime=-Infinity;
+  }
+  const sourceBands=remote?remote.bands:readBands();
+  sceneMix=remote?.mix??visualMix;
+  frameSection=remote?(remote.section??0):(started?currentSection:0);
+  frameRiff=remote?(remote.riff??quietRiff):(started?currentRiff:quietRiff);
+  frameVoice=remote?(remote.voice??quietVoice):(started?currentVoice:quietVoice);
+  const accents=remote?remote.accents:readAccents();
+  if(sceneMix[3]!==1){
+   mixedVoice[0]=scaleLevel(frameVoice[0],sceneMix[3]);mixedVoice[1]=frameVoice[1];
+   mixedVoice[2]=scaleLevel(frameVoice[2]??0,sceneMix[3]);frameVoice=mixedVoice;
+  }
+  if(sceneMix[1]!==1){
+   mixedRiff.set(frameRiff);
+   for(const i of [1,3])mixedRiff[i]=Math.sign(frameRiff[i])*scaleLevel(Math.abs(frameRiff[i]),sceneMix[1]);
+   frameRiff=mixedRiff;
+  }
+  for(let i=0;i<3;i++)mixedBands[i]=scaleLevel(sourceBands[i],sceneMix[i]);
+  const rawBands=mixedBands;
+  const input=remote?'projection':selectedBuffer?'file':sharedStream?'tab':started?'score':'idle';
+  musicTimeline.update(remote?remote.time:time,accents,trackRevision,input,input==='file'?grooveMap:null);
+  const sustained=visualBands(remote?remote.time:time,sourceBands,accents,trackRevision);
+  const ownGroove=!remote && selectedBuffer && grooveMap ? grooveMap(time) : null;
+  const live=input==='tab' || input==='projection';
+  const performanceCue=ownGroove ?? (live?livePerformance(remote?remote.time:time,sourceBands,accents,liveTunnelHits,trackRevision,input):null);
+  const kickAttack=ownGroove?.kick??accents[0];
+  const frameHits=ownGroove?.hits??remote?.hits??liveTunnelHits;
+  mixedHits.set(frameHits);
+  mixedHits[1]=scaleLevel(frameHits[1],sceneMix[0]);mixedHits[3]=scaleLevel(frameHits[3],sceneMix[0]);
+  const returnCue=sampleBassReturn(remote?remote.time:time,sourceBands[0],kickAttack,trackRevision);
+  const arrival=returnCue[2]*Math.exp(-3.8*returnCue[1]);
+  // Keep the high-frequency detail in a break. Ease the heavier gestures back in on the downbeat.
+  const levels=phraseBands;
+  levels[0]=scaleLevel(Math.min(1,sustained[0]*(1-.24*returnCue[0])+.18*arrival),sceneMix[0]);
+  levels[1]=Math.min(1,scaleLevel(sustained[1],sceneMix[1])+.27*frameVoice[0]+.16*(frameVoice[2]??0));levels[2]=scaleLevel(sustained[2],sceneMix[2]);
   if(sharedStream && now>=nextLevelUpdate){
-   liveLevel.value=Math.max(...levels);
+   liveLevel.value=Math.max(...sourceBands);
    if(liveLevel.value>.012)lastTabSignal=now;
    const receiving=now-lastTabSignal<1500;
    const message=receiving?'Přijímám zvuk z karty':'Z karty jde ticho. Spusť skladbu ve sdílené kartě.';
    if(statusLine.textContent!==message)statusLine.textContent=message;
    nextLevelUpdate=now+125;
   }
-  const accents=remote?remote.accents:readAccents();
   if(remote)liveTunnelHits.set(remote.hits);
-  const camera=stormOnly?null:tunnelRoute.sample(time,accents,trackRevision);
+  if(!stormOnly)tunnelRoute.advance(time,accents,trackRevision);
   if(clockRevision!==trackRevision){
    if(!stormOnly && !soloScene)sceneClock=createSceneClock(!!vortexPass,selectedBuffer?grooveMap:null,shaderSet);
    if(requestedScene==='tour')tourClock=createSceneClock(false,selectedBuffer?grooveMap:null,false,true);
@@ -1901,16 +2697,16 @@ void main(){
    if(musicConcert)musicClock=createMusicConcert(selectedBuffer?grooveMap:null,selectedBuffer?.duration??240);
    if(passage)passageClock=createPassageClock(selectedBuffer?grooveMap:null);
   }
-  if(concert && started && concertStart===null && levels.some(value=>value>.012))concertStart=time;
-  const cue=gallery?galleryCue(time):musicConcert?musicClock(started?time:0):passage?passageClock(started?time:0):concert?concertCue(concertStart===null?0:Math.max(0,time-concertStart)):null;
+  const playing=started || !!remote;
+  if(concert && playing && concertStart===null && levels.some(value=>value>.012))concertStart=time;
+  const cue=gallery?galleryCue(time):musicConcert?musicClock(playing?time:0):passage?passageClock(playing?time:0):concert?concertCue(concertStart===null?0:Math.max(0,time-concertStart)):null;
   const grooveTour=primaryActive && !!tourClock;
   const cycleBeat=cue?(cue.blend>0?11.5+4.5*cue.blend:(cue.arrival??4)):lasersOnly?36:chromeOnly?52:auroraOnly?20:stormOnly?64:grooveTour?tourClock(time):primaryActive?0:sceneClock(time);
   const tourSection=Math.floor(cycleBeat/16);
   const tourScene=cue?cue.from:grooveTour?tourOrder[tourSection]:0;
   const nextTourScene=cue?cue.to:grooveTour?tourOrder[(tourSection+1)%tourOrder.length]:0;
   const onRings=cue ? cue.from===1 && !cue.blend : !soloScene && primaryActive && (!grooveTour || (tourScene===1 && cycleBeat%16<11.5));
-  const ownGroove=selectedBuffer && grooveMap ? grooveMap(time) : null;
-  const beat=ownGroove ? ownGroove.beat : time*RAVE_BPM/60;
+  const beat=performanceCue?.beat ?? time*RAVE_BPM/60;
   const inVortex=!!vortexPass&&!flying&&cycleBeat>=64&&cycleBeat<112;
   const inJaws=!!vortexPass&&!flying&&cycleBeat>=112;
   const previewVortex=!!vortexPass&&!flying&&!grooveTour&&cycleBeat>=59.5&&cycleBeat<64;
@@ -1925,7 +2721,30 @@ void main(){
    resizeTarget(glowTarget,glowWidth,glowHeight);
    resizeTarget(blurTarget,glowWidth,glowHeight);
   }
-  const kick=ownGroove?.kick??accents[0],snare=ownGroove?.snare??accents[1],hat=ownGroove?.hat??accents[2];
+  const sourceKick=Math.min(1,kickAttack*(1-.17*returnCue[0])+.25*arrival);
+  const kick=scaleLevel(sourceKick,sceneMix[0]);
+  const snare=scaleLevel(ownGroove?.snare??accents[1],sceneMix[1]),hat=scaleLevel(ownGroove?.hat??accents[2],sceneMix[2]);
+  const hit=scaleLevel(Math.max(performanceCue?.impact??sourceKick,arrival),sceneMix[0]);
+  const bass=.44*levels[0]+.56*kick,body=.62*levels[1]+.38*snare,air=.42*levels[2]+.58*hat;
+  const classicLevels=live?rawBands:levels;
+  if(live){
+   const hits=(remote?remote.classic:classicTabAccents)??accents;
+   for(let i=0;i<3;i++)classicAttacks[i]=scaleLevel(hits[i],sceneMix[i]);
+  }else{classicAttacks[0]=kick;classicAttacks[1]=snare;classicAttacks[2]=hat;}
+  const stormBass=.44*classicLevels[0]+.56*classicAttacks[0];
+  const stormBody=.62*classicLevels[1]+.38*classicAttacks[1];
+  const stormAir=.42*classicLevels[2]+.58*classicAttacks[2];
+  const orbitBeat=live?time*RAVE_BPM/60:beat;
+  if(!output && !signalPanel.hidden)measureSignalFrame(now);
+  const updateMeters=!output && !signalPanel.hidden && now>=nextSignalUpdate;
+  if(updateMeters){
+   el('signalScene').textContent=label;
+   signalMeters[5].value=frameVoice[0];signalMeters[6].value=frameVoice[2]??0;
+   for(let i=0;i<3;i++)signalMeters[i].value=sourceBands[i];
+   signalMeters[3].value=kick;
+   el('signalLead').hidden=!(gallery && (tourScene===8 || nextTourScene===8));
+   nextSignalUpdate=now+50;
+  }
   const sceneTime=ownGroove&&!flying?ownGroove.motion:time;
   if(cue?.external){
    const age=Math.max(0,cue.age??0),kind=cue.external;
@@ -1934,9 +2753,9 @@ void main(){
    resizeTarget(vortexTarget,width,height);
    if(kind==='LOM'){
     beginPass(concertAssets.mesh,vortexTarget);
-    concertAssets.drawMesh(vortexTarget,age,levels,kick);
+    concertAssets.drawMesh(vortexTarget,age,levels,Math.max(.8*kick,hit));
    }else{
-    advanceJaws(time);
+    advanceJaws(time,kick,snare,hat);
     const pass=kind==='VÍR'?vortexPass:kind==='TAVENÍ'?meltPass:concertAssets.shell;
     const v=pass.uniforms;
     beginPass(pass,vortexTarget);
@@ -1944,7 +2763,9 @@ void main(){
     gl.uniform3f(v.iResolution,width,height,1);
     gl.uniform1f(v.iTime,kind==='LASTURA'?age+(gallery?26:musicConcert?9:15):kind==='TAVENÍ'?age:time);
     gl.uniform4f(v.uOrbit,0,0,time,.56*levels[0]+.28*levels[1]+.16*levels[2]);
+    gl.uniform3f(v.uMusicalAttack,kick,snare,hat);
     if(kind==='VÍR'){
+     gl.uniform4f(v.uOrbit,0,0,time,.56*classicLevels[0]+.28*classicLevels[1]+.16*classicLevels[2]);
      // Stay outside for the long phrase, climb through the original LOM teeth,
      // then follow the original crystal ritual in the chamber beyond them.
      const rail=cue.rail!==undefined?cue.rail:age<32?4.5*age/32:age<45?4.5+(age-32)*5.8/13:
@@ -1962,9 +2783,9 @@ void main(){
      bindInput(jawState[jawRead].texture,v.iChannel1,1);
      gl.uniform1i(v.uJawStage,cue.jaws?2:1);gl.uniform1f(v.uJawExit,0);gl.uniform1f(v.uPassageClock,rail);
      gl.uniform1f(v.time,sceneTime);gl.uniform3fv(v.band,levels);gl.uniform3f(v.percussion,kick,snare,hat);
-     gl.uniform4fv(v.tunnelHits,ownGroove?.hits??liveTunnelHits);
-     gl.uniform3f(v.uSongBands,.44*levels[0]+.56*kick,.62*levels[1]+.38*snare,.42*levels[2]+.58*hat);
-     gl.uniform4f(v.uVortexShot,beat*.25,kick,snare,hat);
+     gl.uniform4fv(v.tunnelHits,mixedHits);
+     gl.uniform3f(v.uSongBands,stormBass,stormBody,stormAir);
+     gl.uniform4f(v.uVortexShot,orbitBeat*.25,classicAttacks[0],classicAttacks[1],classicAttacks[2]);
     }else if(kind==='LASTURA'){
      bindInput(concertAssets.texture,v.iChannel1,1);gl.uniform1f(v.uShellReadyAt,0);
     }
@@ -1973,7 +2794,7 @@ void main(){
   }
   if(melting || inVortex || previewVortex || inJaws){
    const jawRoute=!stormOnly && sceneClock.jaws;
-   if(jawRoute)advanceJaws(time);
+   if(jawRoute)advanceJaws(time,kick,snare,hat);
    else {jawFrame=0;jawStamp=-1;}
    const target=(previewVortex || melting)?vortexTarget:output;
    if(!melting || meltTravel>0){
@@ -1983,12 +2804,11 @@ void main(){
     const stormClock=stormOnly
      ? 7.64*(.5-.5*Math.cos(time*2*Math.PI/49))**2
      : age<38?4.*age/38:4.+6.65*Math.min(1,(age-38)/10);
-    const bass=.44*levels[0]+.56*kick,body=.62*levels[1]+.38*snare,air=.42*levels[2]+.58*hat;
     if(sprayPass){
      beginPass(sprayPass,sprayTarget);
      const u=sprayPass.uniforms;
      gl.uniform1f(u.iTime,time);gl.uniform1f(u.uPassageClock,stormClock);
-     gl.uniform3f(u.uSongBands,bass,body,air);drawTriangle();
+     gl.uniform3f(u.uSongBands,stormBass,stormBody,stormAir);drawTriangle();
     }
     beginPass(vortexPass,target);
     if(sprayPass)bindInput(sprayTarget.texture,v.iChannel1,1);
@@ -1996,13 +2816,14 @@ void main(){
      bindInput(jawSpectrum,v.iChannel0,0);
      bindInput(jawState[jawRead].texture,v.iChannel1,1);
     }
+    gl.uniform3f(v.uMusicalAttack,kick,snare,hat);
     gl.uniform1i(v.uJawStage,(inJaws||melting)?2:jawRoute?1:0);
     const exit=Math.max(0,Math.min(1,(cycleBeat-123.5)/4.5));
     gl.uniform1f(v.uJawExit,exit*exit*(3-2*exit));
     gl.uniform1f(v.uPassageClock,stormClock);
     gl.uniform1f(v.iTime,time);gl.uniform1f(v.time,sceneTime);
     gl.uniform3f(v.iResolution,target?.width??w,target?.height??h,1);
-    const hits=ownGroove?.hits??liveTunnelHits;
+    const hits=mixedHits;
     gl.uniform4fv(v.tunnelHits,hits);
     if(stormOnly){
      uploadSwarm(v,time,hits);
@@ -2011,9 +2832,9 @@ void main(){
     }
     if(phraseCamera)uploadStormCamera(v,time,ownGroove,.55*levels[0]+.30*levels[1]+.15*levels[2],Math.max(kick,.65*snare));
     gl.uniform3fv(v.band,levels);gl.uniform3f(v.percussion,kick,snare,hat);
-    gl.uniform3f(v.uSongBands,bass,body,air);
-    gl.uniform4f(v.uOrbit,0,0,time,.55*levels[0]+.30*levels[1]+.15*levels[2]);
-    gl.uniform4f(v.uVortexShot,beat*.25,kick,accents[1],hat);
+    gl.uniform3f(v.uSongBands,stormBass,stormBody,stormAir);
+    gl.uniform4f(v.uOrbit,0,0,time,.55*classicLevels[0]+.30*classicLevels[1]+.15*classicLevels[2]);
+    gl.uniform4f(v.uVortexShot,orbitBeat*.25,classicAttacks[0],classicAttacks[1],classicAttacks[2]);
     drawTriangle();
    }
    if(melting){
@@ -2024,6 +2845,7 @@ void main(){
     gl.uniform3f(v.iResolution,w,h,1);
     gl.uniform1f(v.iTime,time);
     gl.uniform4f(v.uOrbit,0,0,time,.55*levels[0]+.30*levels[1]+.15*levels[2]);
+    gl.uniform3f(v.uMusicalAttack,kick,snare,hat);
     gl.uniform1f(v.uTravel,meltTravel*meltTravel*(3.-2.*meltTravel));
     drawTriangle();
    }
@@ -2054,12 +2876,81 @@ void main(){
    gl.uniform1f(f.clock,time);
    drawTriangle();
   }
-  beginPass(scenePass,(flying||bending)?sceneTarget:output);
+  const showCirque=gallery && (tourScene===8 || nextTourScene===8);
+  const lift=tourScene===8?(cue?.blend??0):0;
+  const ascent=lift*lift*(3-2*lift);
+  let lead=0;
+  if(showCirque){
+   const dt=lastCrownTime===null?.016:Math.max(0,Math.min(.12,time-lastCrownTime));
+   const onset=mixedHits;
+   const sampleTime=remote?remote.time:time;
+   lead=live?performanceCue.prepare:anticipateCurtain(time,sampleTime-onset[0],onset[1],trackRevision,ownGroove?.nextKick,ownGroove?.nextKickStrength);
+   const impulse=onset[1]*Math.exp(-3.8*onset[0]);
+   const drive=Math.min(1,.90*impulse+.40*kick+.22*levels[0]);
+   const shear=Math.min(1,.82*snare+.31*levels[1]);
+   const follow=(i,target,rise,fall)=>{crownMotion[i]+=(target-crownMotion[i])*(1-Math.exp(-dt*(target>crownMotion[i]?rise:fall)));};
+   follow(0,drive,14.,3.8);follow(1,shear,8.,2.5);follow(2,crownMotion[0],3.,1.8);
+   // Carry the phrase forward smoothly even across a sustained bass note without percussion.
+   const bassBody=Math.max(0,rawBands[0]-.20);
+   crownStride+=dt*(.22+1.72*crownMotion[0]+1.12*crownMotion[1]+.78*bassBody);
+   // Integrate extra speed into distance so a change of volume never relocates the camera.
+   const energy=.48*rawBands[0]+.35*rawBands[1]+.17*rawBands[2];
+   const push=Math.min(1,Math.max(0,(energy-.17)*1.8+.24*impulse));
+   const strike=Math.min(1,Math.max(0,(onset[1]-.54)/.38));
+   const edge=.64+.36*Math.max(snare,hat);
+   hardAccent=strike*strike*(3-2*strike)*edge*Math.exp(-7.8*onset[0]);
+   const targetSpeed=5.4*push*push*(3-2*push)*(1-.32*lead-.23*returnCue[0])+6.8*hardAccent+3.2*arrival;
+   const previousBoost=flightBoost;
+   flightBoost+=(targetSpeed-flightBoost)*(-Math.expm1(-dt*(targetSpeed>flightBoost?6.5+11*hardAccent:2.6+2*hardAccent)));
+   boostDistance+=.5*(previousBoost+flightBoost)*dt;
+   valleyTravel=.96*sceneTime+1.21*crownStride+boostDistance;
+   lastCrownTime=time;
+   updateBedAtlas(valleyTravel,ascent===0 && w<=2*h);
+   resizeTarget(raysTarget,Math.ceil(w/10),Math.ceil(h/10));
+   beginPass(raysPass,raysTarget);
+   const light=raysPass.uniforms;
+   gl.uniform1f(light.curtainFlight,ascent);
+   gl.uniform1f(light.valleyTravel,valleyTravel);
+   gl.uniform3fv(light.valleyReturn,returnCue);
+   gl.uniform1f(light.aspect,w/h);gl.uniform1f(light.time,sceneTime);
+   gl.uniform4fv(light.tunnelHits,mixedHits);
+   gl.uniform4f(light.crownGesture,crownMotion[0],crownMotion[1],crownMotion[2],crownStride);
+   bindInput(bedTarget.texture,light.bedAtlas,6);
+   drawTriangle();
+  }
+  const onlyCirque=showCirque && tourScene===8 && !cue.blend && !flying && !bending;
+  const pass=onlyCirque?cirquePass:scenePass;
+  beginPass(pass,(flying||bending)?sceneTarget:output);
+  const uniforms=pass.uniforms;
+  gl.uniform2f(uniforms.size,w,h);
+  gl.uniform1f(uniforms.time,sceneTime);
+  gl.uniform4fv(uniforms.tunnelHits,mixedHits);
+  gl.uniform3f(uniforms.percussion,kick,snare,hat);
+  gl.uniform3fv(uniforms.band,levels);
+  sendCurtain(uniforms,time,bass,body,air,rawBands);
+  if(showCirque){
+   const audioTime=remote?remote.time:time;
+   const hits=mixedHits;
+   gl.uniform4fv(uniforms.steamBursts,ventBursts(time,audioTime-hits[0],hits[1],rawBands[2],hat,trackRevision));
+   gl.uniform1f(uniforms.curtainLead,lead);
+   gl.uniform1f(uniforms.hardAccent,hardAccent);
+   if(updateMeters)signalMeters[4].value=lead;
+   gl.uniform1f(uniforms.curtainFlight,ascent);
+   gl.uniform1f(uniforms.valleyTravel,valleyTravel);
+   gl.uniform3fv(uniforms.valleyReturn,returnCue);
+   bindInput(raysTarget.texture,uniforms.sunShafts,7);
+   bindInput(bedTarget.texture,uniforms.bedAtlas,6);
+   gl.uniform4f(uniforms.crownGesture,crownMotion[0],crownMotion[1],crownMotion[2],crownStride);
+   bindInput(opalTexture,uniforms.opalPlate,5);
+   if(onlyCirque){drawTriangle();return;}
+  }
   bindSky(u,w,h);
   bindInput(showFog?fogTarget.texture:vortexTarget.texture,u.fogVolume,4);
   bindInput(portal?portal.texture:vortexTarget.texture,u.vortexView,2);
   gl.uniform1i(u.chromPassage,passage?1:0);
   gl.uniform1i(u.hasVortex,vortexPass?1:0);
+  gl.uniform3fv(u.ribbonBands,classicLevels);gl.uniform3fv(u.ribbonAttacks,classicAttacks);
+  gl.uniform1f(u.laserImpact,hit);
   gl.uniform1f(u.grainTone,ownGroove?.grain??0);
   gl.uniform3f(u.impactTrail,ownGroove?.trail[0]??0,ownGroove?.trail[1]??0,ownGroove?.trail[2]??0);
   gl.uniform3f(u.musicCue,ownGroove?.prepare??0,ownGroove?.impact??0,ownGroove?1:0);
@@ -2067,13 +2958,13 @@ void main(){
   gl.uniform1f(u.flight,flying?1:0);
   gl.uniform2f(u.tourScenes,tourScene,nextTourScene);
   gl.uniform1f(u.showBeat,cycleBeat);
-  gl.uniform2f(u.size,w,h);
-  gl.uniform1f(u.time,sceneTime);
-  gl.uniform3f(u.percussion,kick,snare,hat);
-  gl.uniform4fv(u.tunnelHits,ownGroove?.hits??liveTunnelHits);
-  gl.uniform3fv(u.band,levels);
-  gl.uniform4fv(u.accents,accents);
-  gl.uniform4fv(u.wallAges,wallAges);
+  gl.uniform4f(u.accents,kick,snare,hat,accents[3]);
+  if(remote?.wallAges)gl.uniform4fv(u.wallAges,remote.wallAges);
+  else if(remote || ownGroove){
+   const h=mixedHits;
+   gl.uniform4f(u.wallAges,h[0],h[2],8,8);
+  }else gl.uniform4fv(u.wallAges,wallAges);
+  const camera=tunnelRoute.pose(time);
   gl.uniform3fv(u.camPos,camera.position);
   gl.uniform3fv(u.camForward,camera.forward);
   gl.uniform3fv(u.camRight,camera.right);
@@ -2116,24 +3007,216 @@ const phraseCamera=soundtrackParams.get('scene')==='vir' && soundtrackParams.get
 const defaultTrackName='Vesper Acid · 148 BPM';
 statusLine.textContent=defaultTrackName;
 let ctx,analyser,fft,score,source,selectedBuffer,trackName=defaultTrackName,started=false,loading=false;
+let attackNode=null,attackModule=null;
 let sharedStream=null,sharedNode=null,sharedMeter=null,sharedSink=null;
 const liveLevel=el('liveLevel');
 let nextLevelUpdate=0,lastTabSignal=-Infinity;
+// The source transmits raw levels. Local and projected visuals apply the
+// same response once per audio sample, even when two scenes share a frame.
+const visualBands=createVisualBandResponse();
+const musicTimeline=createMusicTimeline(gl);
+const livePerformance=createLivePerformance();
+const curtainLookaheadSeconds=153/1000;
+// Latch the pressure at the attack so the released cloud survives the drum.
+function createVentBursts(){
+ const pulses=new Float32Array([8,0,8,0]);
+ let birth=-Infinity,older=-Infinity,last=-Infinity,revision=-1,side=-1;
+ return (time,kickTime,kickStrength,treble,hat,sourceRevision)=>{
+  if(sourceRevision!==revision || time<last || time-last>.7){
+   birth=older=-Infinity;pulses.fill(0);side=-1;
+  }
+  last=time;revision=sourceRevision;
+  const energy=kickStrength*(.70*treble+.30*hat);
+  if(time-kickTime>=0 && time-kickTime<.16 && kickTime-birth>.72 && energy>.25){
+   older=birth;pulses[3]=pulses[1];birth=kickTime;side=-side;
+   pulses[1]=side*Math.min(1,.34+1.55*(energy-.25));
+  }
+  pulses[0]=Math.min(8,time-birth);pulses[2]=Math.min(8,time-older);
+  return pulses;
+ };
+}
+// Fit recent bass attacks to a beat grid only when a new attack arrives.
+function createCurtainLead(){
+ const beats=new Float64Array(10);
+ let count=0,period=0,anchor=-Infinity,weight=0,previous=-Infinity,revision=-1,value=0;
+ function observe(stamp,strength){
+  if(count===beats.length){beats.copyWithin(0,1);count--;}
+  beats[count++]=stamp;
+  const elapsed=stamp-anchor;
+  if(period && elapsed<2.2*period){
+   const steps=Math.round(elapsed/period);
+   if(steps>=1 && Math.abs(elapsed-steps*period)<.12*period+.012){
+    period+=.22*(elapsed/steps-period);
+    anchor=stamp;weight+=.30*(strength-weight);
+   }
+   return;
+  }
+  period=0;
+  let best=0;
+  for(let i=count-1;i>0;i--){
+   const candidate=beats[i]-beats[i-1];
+   if(candidate<.30 || candidate>.94)continue;
+   let matched=1,lastStep=0,error=0,seen=1;
+   for(let j=count-2;j>=0;j--){
+    const age=stamp-beats[j],step=Math.round(age/candidate);
+    if(step>7)break;
+    seen++;
+    const drift=Math.abs(age-step*candidate)/candidate;
+    if(step>lastStep && drift<.13){
+     matched++;lastStep=step;error+=drift;
+    }
+   }
+   if(matched<4 || matched<.65*seen || matched<.65*(lastStep+1))continue;
+   const score=matched-.4*(lastStep+1-matched)-2*error;
+   if(score>best){best=score;period=candidate;anchor=stamp;weight=strength;}
+  }
+ }
+ return (time,stamp,strength,sourceRevision,nextKick,nextStrength)=>{
+  let dt=time-previous;
+  if(dt<0 || dt>.7 || revision!==sourceRevision){
+   count=0;period=0;anchor=-Infinity;weight=0;value=0;dt=0;
+  }
+  revision=sourceRevision;previous=time;
+  const live=nextKick===undefined;
+  if(live && strength>.25 && time-stamp<.18 && (!count || stamp-beats[count-1]>.17))observe(stamp,strength);
+  const until=(live?(period?anchor+period:Infinity):nextKick)-time;
+  const window=live?Math.min(.24,.43*period):curtainLookaheadSeconds;
+  const phase=window && until>=0?Math.max(0,1-until/window):0;
+  const lift=phase*phase*(3-2*phase)*(live?weight:nextStrength??strength);
+  value=Math.max(lift,value*Math.exp(-dt*20));
+  return value;
+ };
+}
+// Arm on a sustained dip relative to this track, then consume it on the return.
+function createBassReturn(){
+ const cue=new Float32Array([0,2,0]);
+ let previous=-Infinity,revision=-1,reference=0,trough=0,dip=0,armed=false,birth=-Infinity;
+ return (time,bass,kick,sourceRevision)=>{
+  let dt=time-previous;
+  if(revision!==sourceRevision || dt<0 || dt>.7){
+   reference=trough=bass;dip=0;armed=false;birth=-Infinity;cue.set([0,2,0]);dt=0;
+  }
+  previous=time;revision=sourceRevision;
+  if(!armed)reference=Math.max(bass,reference*Math.exp(-dt/12));
+  if(time-birth>2.8 && reference>.22 && bass<.87*reference){
+   trough=dip>0?Math.min(trough,bass):bass;
+   dip+=dt;
+   if(dip>=.50)armed=true;
+  }else if(!armed){dip=0;}
+  const contrast=(bass-trough)/Math.max(.22,reference);
+  if(armed && bass>Math.max(.18,trough+.52*(reference-trough)) && contrast>.19 && kick>.30){
+   birth=time;cue[2]=Math.min(1,.38+1.25*contrast);armed=false;dip=0;reference=bass;
+  }
+  cue[0]+=(Math.min(1,dip/.85)-cue[0])*(-Math.expm1(-dt*6));
+  cue[1]=Math.min(2,time-birth);
+  if(cue[1]>=2)cue[2]=0;
+  return cue;
+ };
+}
+function createVisualBandResponse(){
+ const output=new Float32Array(3);
+ let lastTime=-Infinity,lastRevision=-1,bassAverage=0,highAverage=0;
+ return (time,raw,accents,revision)=>{
+  if(time===lastTime && revision===lastRevision)return output;
+  let dt=time-lastTime;
+  if(revision!==lastRevision || dt<0 || dt>.5){
+   bassAverage=raw[0];highAverage=raw[2];
+   output[0]=.76*raw[0];output[2]=.48*raw[2];dt=1/60;
+  }
+  lastTime=time;lastRevision=revision;
+  const drift=-Math.expm1(-dt/1.3);
+  bassAverage+=(raw[0]-bassAverage)*drift;
+  highAverage+=(raw[2]-highAverage)*drift;
+  // Keep the body of a sustained bass note; leave headroom for the kick.
+  const bass=Math.min(1,.76*raw[0]+.65*Math.max(0,raw[0]-bassAverage)+.16*accents[0]);
+  // A steady wash settles under the transient; a new hat opens the filaments.
+  const high=Math.min(1,.48*raw[2]+1.25*Math.max(0,raw[2]-highAverage)+.38*accents[2]);
+  output[0]+=(bass-output[0])*(-Math.expm1(-dt/(bass>output[0]?.025:.155)));
+  output[1]=raw[1];
+  output[2]+=(high-output[2])*(-Math.expm1(-dt/(high>output[2]?.012:.080)));
+  return output;
+ };
+}
+const quietVoice=new Float32Array(3);
+let currentVoice=quietVoice,voiceBins,followVoice,currentSection=0;
+const followSection=createSectionFollower();
+const quietRiff=new Float32Array([2,0,2,0]);
+let currentRiff=quietRiff,followRiff;
+let bandRanges,lastFftTime=-1;
 function audioSetup(){
  if(ctx)return;
  ctx=new AudioContext();analyser=ctx.createAnalyser();analyser.fftSize=2048;analyser.smoothingTimeConstant=.68;
+ voiceBins=new Float32Array(analyser.frequencyBinCount);
+ followRiff=createRiffFollower(ctx.sampleRate,analyser.fftSize);
+ followVoice=createVocalFollower(ctx.sampleRate,analyser.fftSize);
  fft=new Uint8Array(analyser.frequencyBinCount);analyser.connect(ctx.destination);score=createScore(ctx,analyser);
+ const binsPerHz=analyser.fftSize/ctx.sampleRate;
+ bandRanges=[[35,150],[250,1700],[3800,10500]].map(([lo,hi])=>
+  [Math.max(1,Math.floor(lo*binsPerHz)),Math.min(fft.length,Math.ceil(hi*binsPerHz))]);
+}
+let sampleClassicTab,classicTabAccents;
+function createClassicTabAccents(analyser,sampleRate,bins){
+ const binHz=sampleRate/analyser.fftSize;
+ const ranges=[[42,145],[250,1700],[3800,10500]].map(([lo,hi])=>[
+  Math.max(1,Math.ceil(lo/binHz)),Math.min(bins.length,Math.floor(hi/binHz)+1)
+ ]);
+ const accents=new Float32Array([0,0,0,4]);
+ let previousTime,previousBass=0,previousHigh=0,bassFloor=0,highFloor=0,midPeak=0;
+ let lastKick,lastHigh,kickStrength=0,highStrength=0;
+ function energy([start,end]){
+  let squares=0,peak=0;
+  for(let i=start;i<end;i++){
+   const power=10**(bins[i]/10);
+   squares+=power;
+   peak=Math.max(peak,power);
+  }
+  return .75*Math.sqrt(squares/Math.max(1,end-start))+.25*Math.sqrt(peak);
+ }
+ return function sample(now){
+  if(now===previousTime)return accents;
+  const elapsed=previousTime===undefined?1/60:now-previousTime;
+  previousTime=now;
+  const bass=energy(ranges[0]),mids=energy(ranges[1]),high=energy(ranges[2]);
+  const rise=bass-previousBass;
+  if((lastKick===undefined||now-lastKick>.19)&&bass>.0018&&
+     rise>Math.max(.0009,bassFloor*.23)&&bass>1.35*bassFloor){
+   lastKick=now;kickStrength=Math.min(1,.65+rise/Math.max(.003,bassFloor*1.8));
+  }
+  const highRise=high-previousHigh;
+  if((lastHigh===undefined||now-lastHigh>.075)&&high>.00045&&
+     highRise>Math.max(.00032,highFloor*.38)&&high>1.3*highFloor){
+   lastHigh=now;
+   highStrength=Math.min(1,.55+highRise/Math.max(.0014,highFloor*1.4));
+  }
+  const floorBlend=1-Math.exp(-elapsed/.22);
+  bassFloor+=(bass-bassFloor)*floorBlend;
+  highFloor+=(high-highFloor)*floorBlend;
+  previousBass=bass;
+  previousHigh=high;
+  midPeak=Math.max(mids,midPeak*Math.exp(-elapsed/2.4));
+  const midLevel=Math.min(1,Math.max(0,mids-.0003)/Math.max(.008,midPeak));
+  const midTime=midLevel>accents[1]?.055:.24;
+  accents[1]+=(midLevel-accents[1])*(1-Math.exp(-elapsed/midTime));
+  accents[0]=lastKick===undefined?0:kickStrength*Math.exp(-(now-lastKick)/.115);
+  accents[2]=lastHigh===undefined?0:highStrength*Math.exp(-(now-lastHigh)/.09);
+  return accents;
+ };
 }
 function readBands(){
- if(!started||ctx.state!=='running') return lastBands;
+ if(!started||ctx.state!=='running'||ctx.currentTime===lastFftTime)return lastBands;
+ lastFftTime=ctx.currentTime;
  analyser.getByteFrequencyData(fft);
- function energy(lo,hi){
-  const k=fft.length*2/ctx.sampleRate;
-  const start=Math.max(1,Math.floor(lo*k)),end=Math.min(fft.length,Math.ceil(hi*k));
+ const meter=sharedMeter??analyser;
+ currentSection=followSection(meter,ctx.currentTime,trackRevision);
+ meter.getFloatFrequencyData(voiceBins);
+ if(sharedStream && sampleClassicTab)classicTabAccents=sampleClassicTab(ctx.currentTime);
+ currentRiff=followRiff(voiceBins,ctx.currentTime,trackRevision);
+ currentVoice=followVoice(voiceBins,ctx.currentTime,trackRevision);
+ for(let band=0;band<3;band++){
+  const [start,end]=bandRanges[band];
   let sum=0;for(let i=start;i<end;i++)sum+=fft[i]*fft[i];
-  return Math.sqrt(sum/Math.max(1,end-start))/255;
+  lastBands[band]=Math.sqrt(sum/Math.max(1,end-start))/255;
  }
- lastBands=[energy(35,150),energy(250,1700),energy(3800,10500)];
  return lastBands;
 }
 // Measure recent onsets separately from the legacy, smoothed color bands.
@@ -2149,8 +3232,8 @@ function createAccentTracker(analyser,sampleRate){
   Math.max(1,Math.ceil(lo/binHz)),Math.min(bins.length,Math.floor(hi/binHz)+1)
  ]);
  const accents=new Float32Array([0,0,0,4]);
- let previousTime,previousBass=0,previousHigh=0,bassFloor=0,highFloor=0,midPeak=0;
- let lastKick,lastHigh,kickStrength=0,highStrength=0;
+ let previousTime,previousBass=0,previousHigh=0,bassFloor=0,highFloor=0;
+ let lastKick,lastHigh,kickStrength=0,highStrength=0,previousMid=0,midFloor=0,lastMid=-Infinity,midStrength=0;
  function energy([start,end]){
   let squares=0,peak=0;
   for(let i=start;i<end;i++){
@@ -2188,10 +3271,12 @@ function createAccentTracker(analyser,sampleRate){
   highFloor+=(high-highFloor)*floorBlend;
   previousBass=bass;
   previousHigh=high;
-  midPeak=Math.max(mids,midPeak*Math.exp(-elapsed/2.4));
-  const midLevel=Math.min(1,Math.max(0,mids-.0003)/Math.max(.008,midPeak));
-  const midTime=midLevel>accents[1]?.055:.24;
-  accents[1]+=(midLevel-accents[1])*(1-Math.exp(-elapsed/midTime));
+  const midRise=mids-previousMid;
+  if(now-lastMid>.115 && midRise>Math.max(.00065,.30*midFloor) && mids>1.25*midFloor){
+   lastMid=now;midStrength=Math.min(1,.35+.5*midRise/Math.max(.0015,midFloor));
+  }
+  midFloor+=(mids-midFloor)*floorBlend;previousMid=mids;
+  accents[1]=midStrength*Math.exp(-(now-lastMid)/.13);
   if(lastKick!==undefined && lastKick>wallKicks[0]){
    ravePolarity=-ravePolarity;
    wallKicks.copyWithin(1,0,3);
@@ -2384,7 +3469,7 @@ function mapTrackGroove(buffer){
  const cues=markPhraseAccents(energy,dt,hitTimes);
  const grainAt=mapGrainTone(left,right,buffer.sampleRate);
  const result={hits:new Float32Array(4),trail:new Float32Array(3)};
- return time=>{
+ const sample=time=>{
   const position=Math.min(frames-1,(time%buffer.duration)/dt);
   const i=Math.floor(position),j=Math.min(i+1,frames-1),f=position-i;
   const lerp=values=>values[i]+f*(values[j]-values[i]);
@@ -2405,6 +3490,9 @@ function mapTrackGroove(buffer){
   result.prepare=lerp(cues.prepare);result.impact=lerp(cues.impact);
   result.kick=lerp(kick);result.snare=lerp(snare);result.hat=lerp(hat);
   const loops=Math.floor(time/buffer.duration);
+  const next=kickIndex[i];
+  result.nextKickStrength=count?hitStrengths[next%count]:0;
+  result.nextKick=count?(loops+(next===count?1:0))*buffer.duration+hitTimes[next%count]:Infinity;
   for(let j=0;j<2;j++){
    const index=kickIndex[i]-1-j;
    const valid=count>0 && (index>=0 || loops*count+index>=0);
@@ -2418,6 +3506,16 @@ function mapTrackGroove(buffer){
   result.beat=lerp(beat)+loops*count;result.motion=lerp(motion)+loops*motion[frames-1];
   return result;
  };
+ sample.writeMusic=(time,pixels,offset)=>{
+  if(time<0){pixels.fill(0,offset,offset+4);return;}
+  const pos=(time%buffer.duration)/dt;
+  const i=Math.min(frames-1,Math.floor(pos)),j=Math.min(frames-1,i+1),f=pos-i;
+  pixels[offset]=Math.round(255*(kick[i]+f*(kick[j]-kick[i])));
+  pixels[offset+1]=Math.round(255*(snare[i]+f*(snare[j]-snare[i])));
+  pixels[offset+2]=Math.round(255*(hat[i]+f*(hat[j]-hat[i])));
+  pixels[offset+3]=255;
+ };
+ return sample;
 }
 let grooveMap;
 let trackRevision=0;
@@ -2452,10 +3550,45 @@ function sync(){
  statusLine.textContent=trackName;
  liveLevel.hidden=!sharedStream;
 }
+async function listenForTabAttacks(stream,node,sink){
+ if(!ctx.audioWorklet)return;
+ try{
+  attackModule??=ctx.audioWorklet.addModule('attack-processor.js');
+  await attackModule;
+ }catch{attackModule=null;return;}
+ if(stream!==sharedStream)return;
+ const tap=new AudioWorkletNode(ctx,'vesper-attacks',{outputChannelCount:[1]});
+ const stamps=new Float64Array(3).fill(-Infinity),strength=new Float32Array(3);
+ const kicks=new Float64Array(4).fill(-Infinity),powers=new Float32Array(2);
+ const output=new Float32Array(4);
+ let ready=false;
+ const fallback=sampleAccents;
+ tap.port.onmessage=({data:[band,stamp,power]})=>{
+  if(sharedStream!==stream || stamp<=stamps[band])return;
+  stamps[band]=stamp;strength[band]=power;ready=true;
+  if(band===0){
+   kicks.copyWithin(1,0,3);kicks[0]=stamp;
+   powers[1]=powers[0];powers[0]=power;ravePolarity=-ravePolarity;
+  }
+ };
+ tap.onprocessorerror=()=>{if(sharedStream===stream)sampleAccents=fallback;};
+ sampleAccents=(now,kick,detect)=>{
+  if(!ready)return fallback(now,kick,detect);
+  for(let i=0;i<4;i++)wallAges[i]=Math.min(8,Math.max(0,now-kicks[i]));
+  liveTunnelHits[0]=wallAges[0];liveTunnelHits[1]=powers[0];
+  liveTunnelHits[2]=wallAges[1];liveTunnelHits[3]=powers[1];
+  output[0]=strength[0]*Math.exp(-Math.max(0,now-stamps[0])/.115);
+  output[1]=strength[1]*Math.exp(-Math.max(0,now-stamps[1])/.13);
+  output[2]=strength[2]*Math.exp(-Math.max(0,now-stamps[2])/.09);
+  output[3]=wallAges[0];return output;
+ };
+ attackNode=tap;node.connect(tap);tap.connect(sink);
+}
 function releaseTab(){
  if(!sharedStream)return;
  projectionSocket?.close();
  const stream=sharedStream;sharedStream=null;
+ if(attackNode){attackNode.port.close();attackNode.disconnect();attackNode=null;}
  sharedNode.disconnect();sharedNode=null;sharedMeter.disconnect();sharedMeter=null;
  sharedSink.disconnect();sharedSink=null;
  stream.getTracks().forEach(track=>track.stop());
@@ -2492,6 +3625,8 @@ tabAudio.onclick=async()=>{
   analyser.connect(sharedSink);sharedMeter.connect(sharedSink);sharedSink.connect(ctx.destination);
   sampleAccents=createAccentTracker(sharedMeter,ctx.sampleRate);
   sharedStream=stream;sharedNode=node;
+  sampleClassicTab=createClassicTabAccents(sharedMeter,ctx.sampleRate,voiceBins);
+  listenForTabAttacks(stream,node,sharedSink);
   const endCapture=()=>{
    if(sharedStream!==stream)return;
    releaseTab();
@@ -2502,6 +3637,7 @@ tabAudio.onclick=async()=>{
   liveLevel.value=0;nextLevelUpdate=0;lastTabSignal=-Infinity;
   capture=null;trackStart=ctx.currentTime;trackRevision++;started=true;
   trackName='Živý zvuk z karty';sync();
+  if(sourceChannel && canProject)openProjection();
  }catch(error){
   capture?.getTracks().forEach(track=>track.stop());
   sync();statusLine.textContent=error.name==='NotAllowedError'?'Sdílení se nespustilo. Vyber kartu YouTube a zapni sdílení zvuku karty.':error.message;
@@ -2546,25 +3682,29 @@ function showControls(){
 }
 for(const event of ['fullscreenchange','pointermove','pointerdown','keydown'])document.addEventListener(event,e=>{if(e.key?.toLowerCase()!=='c')showControls()});
 if(!document.fullscreenEnabled)el('full').hidden=true;
-const projectionKey=new URLSearchParams(location.hash.slice(1)).get('projekce');
+const projectionOptions=new URLSearchParams(location.hash.slice(1));
+const projectionKey=projectionOptions.get('projekce');
+const sourceChannel=projectionOptions.get('vysilani');
 let projectionSocket=null,projectionActive=false,projectionFrame=null,projectionUnavailable=false;
 const bridge='ws://127.0.0.1:8743/';
-const canProject=location.origin==='http://127.0.0.1:8742' && [null,'vir','kral'].includes(soundtrackParams.get('scene'));
+const canProject=location.origin==='http://127.0.0.1:8742';
 function openProjection(){
  if(projectionSocket)return;
  sceneSteps=0;
- const socket=new WebSocket(bridge+'open'+location.search);
+ const query=new URLSearchParams(location.search);
+ if(sourceChannel)query.set('channel',sourceChannel);
+ const socket=new WebSocket(bridge+'open?'+query);
  projectionSocket=socket;
  socket.onmessage=()=>{
   if(!sharedStream){socket.close();return}
   const bands=readBands(),accents=readAccents();
   const spectrum=Array.from({length:512},(_,i)=>(fft[2*i]+fft[2*i+1])>>1);
-  socket.send(JSON.stringify({time:ctx.currentTime-trackStart,bands,accents:Array.from(accents),hits:Array.from(liveTunnelHits),spectrum,sceneSteps}));
-  projectionActive=true;
+  socket.send(JSON.stringify({time:ctx.currentTime-trackStart,bands,accents:Array.from(accents),hits:Array.from(liveTunnelHits),wallAges:Array.from(wallAges),spectrum,riff:Array.from(currentRiff),voice:Array.from(currentVoice),section:currentSection,classic:classicTabAccents?Array.from(classicTabAccents):null,mix:visualMix,sceneSteps}));
+  if(!projectionActive){projectionActive=true;syncSignalPanel();}
  };
  socket.onclose=()=>{
   const wasActive=projectionActive;
-  projectionSocket=null;projectionActive=false;
+  projectionSocket=null;projectionActive=false;syncSignalPanel();
   if(!wasActive && sharedStream){
    projectionUnavailable=true;
    statusLine.textContent='Projekce není dostupná. Dalším stiskem otevřeš běžnou celou obrazovku.';
@@ -2577,7 +3717,7 @@ if(projectionKey && canProject){
  for(const child of document.querySelector('nav').children)child.hidden=child.id!=='full';
  document.querySelector('footer>div').hidden=true;
  const receiver=new WebSocket(bridge+encodeURIComponent(projectionKey));
- let pending=false,lastRequest=0,lastSteps=0;
+ let pending=false,lastRequest=0,lastSteps=0,nextMeterUpdate=0;
  function requestFrame(now){
   if(receiver.readyState!==WebSocket.OPEN)return;
   if(!pending && now-lastRequest>=30){
@@ -2588,7 +3728,15 @@ if(projectionKey && canProject){
  receiver.onopen=()=>requestAnimationFrame(requestFrame);
  receiver.onmessage=event=>{
   projectionFrame=JSON.parse(event.data);
+  if(!validMix(projectionFrame.mix))projectionFrame.mix=null;
   projectionFrame.received=performance.now();pending=false;
+  if(projectionFrame.received>=nextMeterUpdate){
+   const [bass,,air]=projectionFrame.bands;
+   canvas.setAttribute('aria-description',projectionFrame.bands.some(v=>v>.012)
+    ?'Přijímám živý zvuk z karty. Basy '+Math.round(bass*100)+' %, výšky '+Math.round(air*100)+' %.'
+    :'Sdílená karta je tichá.');
+   nextMeterUpdate=projectionFrame.received+500;
+  }
   const steps=projectionFrame.sceneSteps??0;
   if(steps!==lastSteps)switchScene(steps-lastSteps);
   lastSteps=steps;
@@ -2605,7 +3753,7 @@ el('full').onclick=()=>{
  return document.documentElement.requestFullscreen({navigationUI:'hide'});
 };
 const defaultScene=gl2?'kral':'lasery';
-const initialScene=projectionKey?defaultScene:(soundtrackParams.get('scene')??defaultScene);
+const initialScene=soundtrackParams.get('scene')??defaultScene;
 const kingOnly=soundtrackParams.get('scene')==='kral';
 const pageStart=performance.now();
 // The tunnel reaches the storm, the roof opens onto LOM, then the teeth reveal the court.
@@ -2614,13 +3762,71 @@ const choices=[
  {id:5,label:'ČELISTI / LOM',external:'VÍR',jaws:true},
  {key:'kral',id:5,label:'KRYSTALOVÝ KRÁL',external:'VÍR',court:true},
  {id:6,label:'ŽIVÝ ÚTES'}, {id:7,label:'PERLEŤOVÝ FRAKTÁL'},
+ {key:'koruna',id:8,label:'KORUNA LEDOVCE'},
  {id:5,label:'TAVENÍ',external:'TAVENÍ'}, {key:'zare',id:2,label:'POLÁRNÍ ZÁŘE'},
  {id:5,label:'LASTURA',external:'LASTURA'}, {key:'lasery',id:3,label:'LASERY'},
  {id:5,label:'LOM',external:'LOM'}, {key:'chrom',id:4,label:'CHROM'},
  {key:'tunel',id:1,label:'DUHOVÝ TUNEL'}
 ].filter(scene=>gl2 || scene.id!==5);
+const mixKey='vesper.visualMix.v1';
+const mixPanel=el('mixPanel'),mixSliders=[...mixPanel.querySelectorAll('input')];
+const visualMix=[1,1,1,1];
+function validMix(value){
+ return Array.isArray(value) && value.length===4 && value.every(v=>Number.isFinite(v) && v>=.25 && v<=1.75);
+}
+function displayMix(values){
+ for(const [i,slider] of mixSliders.entries()){
+  visualMix[i]=values[i];slider.value=Math.round(100*values[i]);
+  slider.previousElementSibling.value=slider.value+' %';
+ }
+}
+try{
+ const saved=JSON.parse(localStorage.getItem(mixKey));
+ if(validMix(saved))displayMix(saved);
+}catch{}
+function storeMix(values){
+ displayMix(values);
+ try{localStorage.setItem(mixKey,JSON.stringify(visualMix));}catch{}
+ sceneVersion++;
+}
+mixPanel.oninput=()=>storeMix(mixSliders.map(slider=>Number(slider.value)/100));
+el('mixReset').onclick=()=>storeMix([1,1,1,1]);
+el('mixButton').onclick=()=>mixPanel.showModal();
+window.addEventListener('keydown',event=>{
+ if(event.key.toLowerCase()!=='n' || event.repeat || event.metaKey || event.ctrlKey || event.altKey || projectionKey)return;
+ if(!mixPanel.open && event.target.closest?.('input,select,textarea,[contenteditable="true"]'))return;
+ event.preventDefault();
+ if(mixPanel.open)mixPanel.close();else mixPanel.showModal();
+});
 let renderFrame,sceneVersion=0,sceneSteps=0,shownChoice=choices.findIndex(scene=>scene.key===initialScene),sceneStart=null;
 let journey=null,pendingSteps=0,preparing=false,doorTarget=null,arrivalStart=-Infinity;
+const signalPanel=el('signalPanel'),signalMeters=signalPanel.querySelectorAll('progress');
+let showSignal=false,nextSignalUpdate=0;
+let rateStart=-1,rateFrames=0,lastRateFrame=-1;
+function measureSignalFrame(now){
+ if(now===lastRateFrame)return;
+ if(rateStart<0 || now<lastRateFrame || now-lastRateFrame>500){
+  rateStart=now;rateFrames=0;
+  el('signalRate').textContent='…';
+ }else{
+  rateFrames++;
+  if(now-rateStart>=600){
+   el('signalRate').textContent=Math.round(1000*rateFrames/(now-rateStart))+' FPS';
+   rateStart=now;rateFrames=0;
+  }
+ }
+ lastRateFrame=now;
+}
+function syncSignalPanel(){
+ signalPanel.hidden=!showSignal || projectionActive;
+}
+el('hideSignal').onclick=()=>{showSignal=false;syncSignalPanel();};
+window.addEventListener('keydown',event=>{
+ if(mixPanel.open || event.key.toLowerCase()!=='m' || event.repeat || event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented)return;
+ if(event.target.closest?.('input,select,textarea,[contenteditable="true"]'))return;
+ if(projectionActive)return;
+ event.preventDefault();showSignal=!showSignal;sceneVersion++;syncSignalPanel();
+});
 const renderers=new Map();
 function rendererFor(key){
  if(!renderers.has(key)){
@@ -2678,7 +3884,7 @@ async function beginJourney(){
   const storm=(from.key==='vir'||to.key==='vir')?await rendererFor('vir'):null;
   if(storm && !doorTarget)doorTarget={framebuffer:gl.createFramebuffer(),texture:gl.createTexture(),width:0,height:0};
   journey={index,gallery,storm,start:null,entryTime:null,phase:0,
-           duration:from.key==='vir'?1950:from.jaws?1650:1350};
+           duration:from.key==='koruna'?3200:from.key==='vir'?1950:from.jaws?1650:1350};
   sceneVersion++;
   el('mode').hidden=el('fracture').hidden=el('steer').hidden=true;
  }catch(error){
@@ -2697,7 +3903,7 @@ function drawJourney(now){
   trip.gallery(now,null,doorTarget);
  }else trip.gallery(now);
  if(trip.phase<1)return;
- shownChoice=trip.index;
+ shownChoice=trip.index;syncSignalPanel();
  renderFrame=to.key==='vir'?trip.storm:trip.gallery;
  sceneStart=trip.entryTime;
  if(from.jaws && to.court)sceneStart=trip.lastTime-2.3/.6;
@@ -2708,22 +3914,23 @@ function drawJourney(now){
  if(pendingSteps)beginJourney();
 }
 window.addEventListener('keydown',event=>{
- if(kingOnly || event.key.toLowerCase()!=='c'||event.repeat||event.ctrlKey||event.altKey||event.metaKey||event.defaultPrevented)return;
+ if(mixPanel.open || kingOnly || event.key.toLowerCase()!=='c'||event.repeat||event.ctrlKey||event.altKey||event.metaKey||event.defaultPrevented)return;
  if(event.target.closest?.('input,select,textarea,[contenteditable="true"]'))return;
  event.preventDefault();
  if(projectionActive)sceneSteps++;
  else switchScene();
 });
-el('full').title=kingOnly?'Celá obrazovka':'Celá obrazovka · C přepíná shadery';
+el('full').title='Celá obrazovka · '+(kingOnly?'':'C přepíná shadery · ')+'M ukáže signál · N otevře reakci na hudbu';
 const openCourt=initialScene==='kral';
 if(openCourt && !gl2)statusLine.textContent='Krystalový král potřebuje WebGL 2.';
-if(openCourt && gl2){
+const openCirque=initialScene==='koruna';
+if(openCourt && gl2 || openCirque){
  const label=choices[shownChoice].label;
  el('sceneLabel').textContent=label;
  canvas.setAttribute('aria-label',label+' reagující na hudbu');
  el('mode').hidden=el('steer').hidden=true;
 }
-if(!kingOnly || gl2)rendererFor(openCourt?(gl2?'galerie':'lasery'):initialScene).then(frame=>{
+if(!kingOnly || gl2)rendererFor(openCirque?'galerie':openCourt?(gl2?'galerie':'lasery'):initialScene).then(frame=>{
  renderFrame=frame;
  function draw(now){
   if(!projectionActive){

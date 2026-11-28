@@ -1342,6 +1342,9 @@ void crystalSovereign(vec3 ro,vec3 rd,inout float nearest,inout vec3 color) {
     float tilt=mix(2.82,.24,strike)*raise;
     direction=normalize(mix(direction,vec3(sin(tilt),-cos(tilt),.12),raise));
 #endif
+#ifdef VESPER_ATTACKS
+    grip.y+=.13*vocalShape.x;
+#endif
     for(int hand=0;hand<2;hand++){
         float side=hand==0 ? 1. : -1.;
         vec3 mirror=vec3(side,1.,1.);
@@ -1431,6 +1434,9 @@ int atlasIndex(int i){
 }
 vec4 shellSplats(vec3 origin,vec3 direction,float formation){
     float scale=4.85+.09*music.x;
+#ifdef VESPER_ATTACKS
+    scale+=.20*vocalShape.x;
+#endif
     vec3 o=(origin-vec3(.12,2.50,0.))/scale;
     vec3 d=direction;
     mat2 spin=rotate2(.15*iTime);
@@ -1515,6 +1521,9 @@ void mainImage(out vec4 fragColor,in vec2 fragCoord) {
                     .48*fftAt(9.)+.32*fftAt(21.)+.20*fftAt(43.),
                     .43*fftAt(74.)+.34*fftAt(121.)+.23*fftAt(181.));
     #endif
+#if defined(VESPER_ATTACKS) && !defined(VESPER_PASSAGE)
+    bands=mix(bands,uMusicalAttack,vec3(.45,.23,.50));
+#endif
     music=smoothstep(vec3(.09,.06,.025),vec3(.97,.88,.73),bands);
 #ifdef VYBOJ_VORTEX_ONLY
 #ifdef VESPER_PASSAGE
@@ -1827,6 +1836,9 @@ void mainImage(out vec4 fragColor,in vec2 fragCoord) {
             float r=length((ro+floorT*rd).xz);
             stage+=vec3(.04,.17,.43)*exp(-.24*r*r)*(.78+.3*music.x);
         }
+#ifdef VESPER_ATTACKS
+        shell.rgb*=1.+.34*music.z+.17*music.y;
+#endif
         col=mix(col,stage,smoothstep(.04,.91,formation))*(1.-shell.a)+shell.rgb;
     }
     col*=1.-.12*smoothstep(.35,1.5,length(uv));
