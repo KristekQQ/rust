@@ -29631,6 +29631,8 @@ mod depth_resolve;
 mod font_glow;
 mod half_glow;
 pub(crate) mod neon_glow;
+#[cfg(target_arch = "wasm32")]
+mod person_layer;
 pub mod pipeline;
 #[cfg(target_arch = "wasm32")]
 pub mod state;
@@ -30589,6 +30591,264 @@ impl CanvasOutput {
             self.surface.configure(device, &self.config);
         }
     }
+}
+
+
+# File: src/render/person_layer.rs
+//! Browser-only, depth-tested color from a calibrated person feed.
+use super::target::RenderTarget;
+
+struct Frame {
+    texture: wgpu::Texture,
+    bind: wgpu::BindGroup,
+}
+
+type PipelineFormats = (wgpu::TextureFormat, wgpu::TextureFormat);
+
+pub(super) struct PersonLayer {
+    shader: wgpu::ShaderModule,
+    layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    uniform: wgpu::Buffer,
+    params: [f32; 4],
+    frame: Option<Frame>,
+    pipeline: Option<(PipelineFormats, wgpu::RenderPipeline)>,
+}
+
+impl PersonLayer {
+    pub fn new(device: &wgpu::Device) -> Self {
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("person layer bindings"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        Self {
+            shader: device.create_shader_module(wgpu::include_wgsl!("person_layer.wgsl")),
+            layout,
+            sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("person frame sampler"),
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            }),
+            uniform: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("person layer depth and opacity"),
+                size: 16,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            params: [0.; 4],
+            frame: None,
+            pipeline: None,
+        }
+    }
+
+    pub fn upload(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) {
+        let size = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        if self
+            .frame
+            .as_ref()
+            .is_none_or(|frame| frame.texture.size() != size)
+        {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("person frame RGBA"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&Default::default());
+            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("person layer bindings"),
+                layout: &self.layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.uniform.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                ],
+            });
+            self.frame = Some(Frame { texture, bind });
+        }
+        queue.write_texture(
+            self.frame.as_ref().unwrap().texture.as_image_copy(),
+            rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: Some(height),
+            },
+            size,
+        );
+    }
+
+    pub fn encode(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target: &RenderTarget<'_>,
+        params: [f32; 4],
+    ) -> wgpu::CommandBuffer {
+        let (color, depth) = (target.color_format, target.depth_format);
+        if self
+            .pipeline
+            .as_ref()
+            .is_none_or(|(formats, _)| *formats != (color, depth))
+        {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("person layer layout"),
+                bind_group_layouts: &[Some(&self.layout)],
+                immediate_size: 0,
+            });
+            let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("person layer"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &self.shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &self.shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: color,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: depth,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+            self.pipeline = Some(((color, depth), pipeline));
+        }
+        if params != self.params {
+            queue.write_buffer(&self.uniform, 0, bytemuck::cast_slice(&params));
+            self.params = params;
+        }
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("person layer"),
+        });
+        {
+            let stamp = super::profiler::stamp("scene.person");
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("person layer"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target.color,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: target.depth,
+                    depth_ops: None,
+                    stencil_ops: None,
+                }),
+                timestamp_writes: stamp.as_ref().map(|stamp| stamp.writes()),
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            let v = target.viewport;
+            pass.set_viewport(
+                v.x as f32,
+                v.y as f32,
+                v.width as f32,
+                v.height as f32,
+                0.,
+                1.,
+            );
+            pass.set_scissor_rect(v.x, v.y, v.width, v.height);
+            pass.set_pipeline(&self.pipeline.as_ref().unwrap().1);
+            pass.set_bind_group(0, &self.frame.as_ref().unwrap().bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        encoder.finish()
+    }
+}
+
+
+# File: src/render/person_layer.wgsl
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+}
+
+@group(0) @binding(0) var<uniform> layer: vec4<f32>;
+@group(0) @binding(1) var frame: texture_2d<f32>;
+@group(0) @binding(2) var frame_sampler: sampler;
+
+@vertex fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
+    let points = array(vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
+    let p = points[index];
+    let depth = layer.x + dot(p, layer.zw);
+    return VertexOutput(vec4(p, depth, 1.0), vec2(p.x + 1.0, 1.0 - p.y) * 0.5);
+}
+
+@fragment fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
+    let rgba = textureSample(frame, frame_sampler, input.uv);
+    return vec4(rgba.rgb, rgba.a * layer.y);
 }
 
 
@@ -37014,6 +37274,8 @@ pub struct State {
     renderer: SceneRenderer,
     output: CanvasOutput,
     postprocess: PostProcessor,
+    person_layer: Option<super::person_layer::PersonLayer>,
+    person_params: [f32; 4],
     xr_depth_resolve: Option<super::depth_resolve::DepthResolve>,
     xr_present: Option<super::xr_present::XrPresent>,
     xr_gl_present: Option<super::xr_gl_output::GlXrOutput>,
@@ -37024,6 +37286,7 @@ pub struct State {
     pub aspect: f32,
     view: RenderView,
     model_camera: Option<(u32, usize)>,
+    fixed_camera: Option<RenderView>,
     debug_enabled: bool,
     debug_hud: Option<super::hud::DebugHud>,
     frame_dt: f32,
@@ -37081,6 +37344,8 @@ impl State {
             renderer,
             output,
             postprocess,
+            person_layer: None,
+            person_params: [0.; 4],
             xr_depth_resolve: None,
             xr_present: None,
             xr_gl_present: None,
@@ -37095,6 +37360,7 @@ impl State {
             backend,
             aspect,
             model_camera: None,
+            fixed_camera: None,
             debug_enabled: false,
             debug_hud: None,
             frame_dt: 0.0,
@@ -37120,6 +37386,41 @@ impl State {
                 camera_position: Vec3::ZERO,
             },
         })
+    }
+    pub fn set_person_frame(&mut self, width: u32, height: u32, rgba: &[u8]) -> bool {
+        let device = &self.renderer.device;
+        let limit = device.limits().max_texture_dimension_2d;
+        let bytes = (width as u64) * (height as u64);
+        if width == 0
+            || height == 0
+            || width > limit
+            || height > limit
+            || bytes != rgba.len() as u64 / 4
+            || rgba.len() % 4 != 0
+        {
+            return false;
+        }
+        self.person_layer
+            .get_or_insert_with(|| super::person_layer::PersonLayer::new(device))
+            .upload(device, &self.renderer.queue, width, height, rgba);
+        true
+    }
+    pub fn set_person_layer(
+        &mut self,
+        depth: f32,
+        opacity: f32,
+        slope_x: f32,
+        slope_y: f32,
+    ) -> bool {
+        if !(0.0..=1.0).contains(&depth)
+            || !(0.0..=1.0).contains(&opacity)
+            || !slope_x.is_finite()
+            || !slope_y.is_finite()
+        {
+            return false;
+        }
+        self.person_params = [depth, opacity, slope_x, slope_y];
+        true
     }
     pub fn resize(&mut self, width: u32, height: u32) {
         self.output.resize(&self.renderer.device, width, height);
@@ -37324,13 +37625,16 @@ impl State {
         if let Some(display) = &mut self.combo_display {
             display.advance(&mut self.renderer.scene, dt);
         }
-        self.renderer.scene.set_billboard_camera(Some(camera_pos));
+        let viewer_pos = self
+            .fixed_camera
+            .map_or(camera_pos, |view| view.camera_position);
+        self.renderer.scene.set_billboard_camera(Some(viewer_pos));
         self.renderer.advance_scene_with_elapsed(elapsed, dt);
         self.refresh_info_panels(elapsed);
-        self.view = RenderView {
+        self.view = self.fixed_camera.unwrap_or(RenderView {
             view_projection: camera_matrix,
             camera_position: camera_pos,
-        };
+        });
         if let Some((id, node)) = self.model_camera {
             if let Some(view) = self.imported_camera_view(id, node) {
                 self.view = view;
@@ -37339,7 +37643,44 @@ impl State {
             }
         }
     }
+    pub fn set_fixed_camera(
+        &mut self,
+        eye: Vec3,
+        forward: Vec3,
+        up: Vec3,
+        yfov: f32,
+        aspect: f32,
+    ) -> bool {
+        if !eye.is_finite()
+            || !(0.0..std::f32::consts::PI).contains(&yfov)
+            || yfov == 0.0
+            || !aspect.is_finite()
+            || aspect <= 0.0
+        {
+            return false;
+        }
+        let Some(direction) = forward.try_normalize() else {
+            return false;
+        };
+        let Some(right) = direction.cross(up).try_normalize() else {
+            return false;
+        };
+        let matrix = glam::camera::rh::proj::directx::perspective_infinite(yfov, aspect, 0.01)
+            * glam::camera::rh::view::look_to_mat4(eye, direction, right.cross(direction));
+        if !matrix.is_finite() {
+            return false;
+        }
+        let view = RenderView {
+            view_projection: matrix,
+            camera_position: eye,
+        };
+        self.model_camera = None;
+        self.fixed_camera = Some(view);
+        self.view = view;
+        true
+    }
     pub fn clear_model_camera(&mut self) {
+        self.fixed_camera = None;
         self.model_camera = None;
     }
     pub fn screen_to_plane(&self, u: f32, v: f32, height: f32) -> Option<Vec3> {
@@ -37367,6 +37708,7 @@ impl State {
         if self.imported_camera_view(id, node).is_none() {
             return false;
         }
+        self.fixed_camera = None;
         self.model_camera = Some((id, node));
         true
     }
@@ -38067,7 +38409,11 @@ impl State {
         } else {
             0
         };
-        let mut commands = Vec::with_capacity(3);
+        let draw_person = frame.is_some()
+            && !self.xr_rendering
+            && self.person_params[1] > 0.0
+            && self.person_layer.is_some();
+        let mut commands = Vec::with_capacity(if draw_person { 4 } else { 3 });
         let mut postprocessed = false;
         if self
             .postprocess
@@ -38084,6 +38430,9 @@ impl State {
             }
             let mut scene_target = self.postprocess.target();
             scene_target.color_load = wgpu::LoadOp::Clear(self.background);
+            if draw_person {
+                scene_target.depth_store = wgpu::StoreOp::Store;
+            }
             commands.push(
                 self.renderer
                     .render_view_slot(self.view, &scene_target, main_view_slot)
@@ -38142,6 +38491,28 @@ impl State {
                     .render_view_slot(self.view, &target, main_view_slot)
                     .map_err(|e| JsValue::from_str(&e))?,
             );
+        }
+        if draw_person {
+            // Postprocessing presents color from its own scene target. Keep testing
+            // against that scene's depth instead of the untouched canvas depth.
+            let (depth, depth_format) = if postprocessed {
+                let scene = self.postprocess.target();
+                (scene.depth, scene.depth_format)
+            } else {
+                (target.depth, target.depth_format)
+            };
+            let person_target = super::target::RenderTarget {
+                depth,
+                depth_format,
+                ..target
+            };
+            commands.push(self.person_layer.as_mut().unwrap().encode(
+                &self.renderer.device,
+                &self.renderer.queue,
+                &person_target,
+                self.person_params,
+            ));
+            self.renderer.draw_calls += 1;
         }
         // Flush before depth resolve, HUD, presentation or preparing another eye:
         // those steps may read these attachments or overwrite shared uniforms.
@@ -46740,6 +47111,33 @@ impl SceneManager {
         self.insert_info_panel(crate::info_panel::InfoPanel::text(
             title, lines, width, height,
         )?)
+    }
+    /// Immutable illustrated panel, published to render mirrors like a static text panel.
+    pub fn add_illustration_panel(
+        &mut self,
+        mesh: crate::gltf_loader::ImportedMesh,
+    ) -> Result<u32, String> {
+        let extent = Vec3::from_array(mesh.bounds_max) - Vec3::from_array(mesh.bounds_min);
+        if !extent.is_finite()
+            || extent.x <= 0.
+            || extent.y <= 0.
+            || mesh.indices.is_empty()
+            || mesh.indices.len() % 3 != 0
+            || mesh
+                .indices
+                .iter()
+                .any(|&i| i as usize >= mesh.vertices.len())
+        {
+            return Err("Invalid illustration mesh".into());
+        }
+        self.insert_info_panel(crate::info_panel::InfoPanel::from_render(
+            crate::info_panel::PanelKind::Text,
+            extent.x,
+            extent.y,
+            mesh,
+            0,
+            false,
+        ))
     }
     fn insert_info_panel(&mut self, panel: crate::info_panel::InfoPanel) -> Result<u32, String> {
         let id = self.add_imported(
@@ -55933,11 +56331,11 @@ pub(crate) struct SpriteController {
     pet_visit: Option<PetVisit>,
     visit_id: u32,
     gift_enabled: bool,
+    free_cuddle: bool,
     gift_contact_seconds: f32,
     gift_contact_sample: bool,
     fetch_pending: bool,
     gift_visit: bool,
-    gift_earned: bool,
     gift_viewer_y: Option<f32>,
 }
 enum FlockDrop {
@@ -55953,9 +56351,88 @@ pub(super) struct GroundDropCandidate {
     pub(super) aim: Option<Vec3>,
 }
 
+/// The visible muzzle moves between the front, side and overhead artwork.
+fn pet_mouth_basis(
+    transform: &crate::scene::Transform,
+    visual: SpriteVisual,
+    viewer: Option<Vec3>,
+) -> (Vec3, Vec3, Vec3) {
+    let yaw = transform.rotation.y;
+    let heading = Vec3::new(yaw.sin(), 0., yaw.cos());
+    let heading_right = Vec3::new(heading.z, 0., -heading.x);
+    let directional = visual
+        .directional_view
+        .is_some_and(|v| visual.frame < v.frames);
+    let delta = viewer
+        .filter(|v| v.is_finite())
+        .map_or(Vec3::Z, |v| v - transform.position);
+    let toward = if delta.length_squared() > 0.0000000001 {
+        delta.normalize()
+    } else {
+        Vec3::Z
+    };
+    let mut right = Vec3::new(toward.z, 0., -toward.x).normalize_or_zero();
+    if right.length_squared() < 0.5 {
+        right = if directional { -heading_right } else { Vec3::X };
+    }
+    let elevation = toward.y.clamp(-1., 1.).asin();
+    let mut facing = toward;
+    let mut local = glam::Vec2::new(0.28, 0.54);
+    let mut depth = 0.;
+    if directional {
+        let horizontal = Vec3::new(delta.x, 0., delta.z);
+        let to_camera = if horizontal.length_squared() > 0.0000000001 {
+            horizontal.normalize()
+        } else {
+            -heading
+        };
+        let azimuth = to_camera.dot(heading_right).atan2(to_camera.dot(heading));
+        let sector = (azimuth.abs() / std::f32::consts::FRAC_PI_4 + 0.5).floor() as u32;
+        local = match sector {
+            0 => glam::Vec2::new(0.10, 0.525),
+            1 => glam::Vec2::new(0.21, 0.54),
+            2 => glam::Vec2::new(0.28, 0.55),
+            3 => glam::Vec2::new(0.18, 0.54),
+            _ => glam::Vec2::new(0., 0.54),
+        };
+        if azimuth > 0. && sector > 0 && sector < 4 {
+            local.x = -local.x;
+        }
+        if sector >= 3 {
+            depth = -0.06;
+        }
+        let pitch = elevation.clamp(-65_f32.to_radians(), 65_f32.to_radians());
+        facing = right.cross(Vec3::Y) * pitch.cos() + Vec3::Y * pitch.sin();
+    } else if let Some(view) = visual.elevated_view {
+        let top = view.elevation > 0. && view.selected(elevation);
+        if top && visual.directional_view.is_some() {
+            right = heading_right;
+        }
+        let pitch = view.viewer_pitch(elevation);
+        facing = right.cross(Vec3::Y) * pitch.cos() + Vec3::Y * pitch.sin();
+        if view.elevation < 0. && view.selected(elevation) {
+            right = underside_right(facing, heading);
+        }
+        if top {
+            local = glam::Vec2::new(0.042, 0.230);
+        }
+    }
+    let scale = transform.scale;
+    let muzzle = transform.position
+        + right * (local.x * scale.x.abs())
+        + facing.cross(right) * (local.y * scale.y.abs())
+        + facing * depth;
+    (muzzle, right, facing)
+}
+
 impl SpriteController {
     fn begin_visit(&mut self) {
         self.visit_id = self.visit_id.wrapping_add(1);
+        self.gift_visit = std::mem::take(&mut self.fetch_pending);
+        self.gift_contact_seconds = 0.;
+        self.gift_contact_sample = false;
+        self.pet_hold_remaining = 0.;
+        self.pet_visit = None;
         if self.config.flock_jitter.is_some() && self.config.ground_drop.is_some() {
             // Draw once for this bird's visit. Keep the same choice while it is in flight.
             let seed =
@@ -55972,6 +56449,7 @@ impl SpriteController {
 }
 
 const DRINK_PET_SECONDS: f32 = 1.6;
+const PET_PRAISE_SECONDS: f32 = 2.;
 struct PetVisit {
     contact_seconds: f32,
     contact_sample: bool,
@@ -55983,6 +56461,11 @@ struct PetVisit {
     hands_tracked: bool,
     contact_hand: Option<usize>,
     without_contact: f32,
+}
+impl PetVisit {
+    fn thanks_for_pet(&self, fetch_pending: bool) -> bool {
+        fetch_pending || (self.after_gift && self.contact_seconds >= DRINK_PET_SECONDS)
+    }
 }
 impl SpriteConfig {
     /// Position offset and full forward-path tangent at the existing eased progress.
@@ -56429,6 +56912,7 @@ impl SceneManager {
             self.sprites.get(&id).map_or((false, false), |sprite| {
                 (sprite.gift_enabled, sprite.fetch_pending)
             });
+        let free_cuddle = self.sprites.get(&id).is_some_and(|s| s.free_cuddle);
         self.sprites.insert(
             id,
             SpriteController {
@@ -56451,11 +56935,11 @@ impl SceneManager {
                 pet_visit: None,
                 visit_id,
                 gift_enabled,
+                free_cuddle,
                 fetch_pending,
                 gift_contact_seconds: 0.,
                 gift_contact_sample: false,
                 gift_visit: false,
-                gift_earned: false,
                 gift_viewer_y: None,
             },
         );
@@ -56477,15 +56961,6 @@ impl SceneManager {
         }
         sprite.elapsed = Some(0.);
         sprite.begin_visit();
-        sprite.gift_visit = sprite.fetch_pending && sprite.gift_enabled;
-        if sprite.gift_visit {
-            sprite.fetch_pending = false;
-        }
-        sprite.gift_earned = false;
-        sprite.gift_contact_seconds = 0.;
-        sprite.gift_contact_sample = false;
-        sprite.pet_hold_remaining = 0.;
-        sprite.pet_visit = None;
         sprite.since_trigger = 0.;
         sprite.idle = 0.;
         if let Some(object) = self.objects.get_mut(&id) {
@@ -56825,6 +57300,68 @@ impl SceneManager {
             }
         }
     }
+    /// An unpetted companion actually waiting within reach, once identified per visit.
+    pub fn pet_invitation(&self, id: u32) -> Option<u32> {
+        let sprite = self.sprites.get(&id)?;
+        let config = &sprite.config;
+        let elapsed = sprite.elapsed?;
+        let arrival = config.start_pause
+            + (config.duration - config.start_pause - config.endpoint_pause) * 0.5;
+        let object = self.objects.get(&id)?;
+        (config.pettable
+            && !sprite.gift_visit
+            && sprite.pet_visit.is_none()
+            && object.sprite?.visible
+            && (arrival..arrival + config.endpoint_pause).contains(&elapsed))
+        .then_some(sprite.visit_id)
+    }
+
+    /// The visit thanking the player for a full cuddle before or after delivery.
+    pub fn pet_praise(&self, id: u32) -> Option<u32> {
+        let sprite = self.sprites.get(&id)?;
+        let visit = sprite.pet_visit.as_ref()?;
+        (visit.farewell? < PET_PRAISE_SECONDS
+            && (!sprite.free_cuddle || sprite.fetch_pending)
+            && visit.thanks_for_pet(sprite.fetch_pending))
+        .then_some(sprite.visit_id)
+    }
+
+    /// Enable unhurried petting between rounds, independently of item eligibility.
+    pub fn set_pet_free_cuddle(&mut self, id: u32, enabled: bool) {
+        if let Some(sprite) = self.sprites.get_mut(&id) {
+            if sprite.free_cuddle && !enabled {
+                if let Some(visit) = sprite.pet_visit.as_mut() {
+                    visit.elapsed = 0.;
+                }
+            }
+            sprite.free_cuddle = enabled;
+            if enabled && !sprite.fetch_pending {
+                if let Some(visit) = sprite.pet_visit.as_mut() {
+                    if visit.after_gift && visit.farewell.is_some_and(|t| t < PET_PRAISE_SECONDS) {
+                        visit.farewell = None;
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn pet_cuddle_praise(&self, id: u32) -> Option<u32> {
+        let sprite = self.sprites.get(&id)?;
+        let visit = sprite.pet_visit.as_ref()?;
+        (sprite.free_cuddle
+            && !sprite.fetch_pending
+            && (!sprite.gift_visit || visit.after_gift)
+            && visit.farewell.is_none()
+            && sprite.pet_hold_remaining > 0.
+            && visit.contact_seconds >= DRINK_PET_SECONDS)
+            .then_some(sprite.visit_id)
+    }
+
+    pub fn pet_mouth_position(&self, id: u32, viewer: Vec3) -> Option<Vec3> {
+        let object = self.objects.get(&id)?;
+        Some(pet_mouth_basis(&object.transform, object.sprite?, Some(viewer)).0)
+    }
+
     /// Match the authoritative player's rendered billboard mouth. Looking around
     /// without translating the viewer does not change the attachment or rotate can.
     pub fn pet_drink_carrier(&self, viewer: Option<Vec3>) -> Option<crate::xp_drink::DrinkCarrier> {
@@ -56847,71 +57384,7 @@ impl SceneManager {
             {
                 return None;
             }
-            let yaw = object.transform.rotation.y;
-            let heading = Vec3::new(yaw.sin(), 0., yaw.cos());
-            let heading_right = Vec3::new(heading.z, 0., -heading.x);
-            let directional = visual
-                .directional_view
-                .is_some_and(|v| visual.frame < v.frames);
-            let delta = viewer
-                .filter(|v| v.is_finite())
-                .map_or(Vec3::Z, |v| v - object.transform.position);
-            let toward = if delta.length_squared() > 0.0000000001 {
-                delta.normalize()
-            } else {
-                Vec3::Z
-            };
-            let mut right = Vec3::new(toward.z, 0., -toward.x).normalize_or_zero();
-            if right.length_squared() < 0.5 {
-                right = if directional { -heading_right } else { Vec3::X };
-            }
-            let elevation = toward.y.clamp(-1., 1.).asin();
-            let mut facing = toward;
-            let mut local = glam::Vec2::new(0.28, 0.54);
-            let mut depth = 0.;
-            if directional {
-                let horizontal = Vec3::new(delta.x, 0., delta.z);
-                let to_camera = if horizontal.length_squared() > 0.0000000001 {
-                    horizontal.normalize()
-                } else {
-                    -heading
-                };
-                let azimuth = to_camera.dot(heading_right).atan2(to_camera.dot(heading));
-                let sector = (azimuth.abs() / std::f32::consts::FRAC_PI_4 + 0.5).floor() as u32;
-                local = match sector {
-                    0 => glam::Vec2::new(0.10, 0.525),
-                    1 => glam::Vec2::new(0.21, 0.54),
-                    2 => glam::Vec2::new(0.28, 0.55),
-                    3 => glam::Vec2::new(0.18, 0.54),
-                    _ => glam::Vec2::new(0., 0.54),
-                };
-                if azimuth > 0. && sector > 0 && sector < 4 {
-                    local.x = -local.x;
-                }
-                if sector >= 3 {
-                    depth = -0.06;
-                }
-                let pitch = elevation.clamp(-65_f32.to_radians(), 65_f32.to_radians());
-                facing = right.cross(Vec3::Y) * pitch.cos() + Vec3::Y * pitch.sin();
-            } else if let Some(view) = visual.elevated_view {
-                let top = view.elevation > 0. && view.selected(elevation);
-                if top && visual.directional_view.is_some() {
-                    right = heading_right;
-                }
-                let pitch = view.viewer_pitch(elevation);
-                facing = right.cross(Vec3::Y) * pitch.cos() + Vec3::Y * pitch.sin();
-                if view.elevation < 0. && view.selected(elevation) {
-                    right = underside_right(facing, heading);
-                }
-                if top {
-                    local = glam::Vec2::new(0.042, 0.230);
-                }
-            }
-            let scale = object.transform.scale;
-            let muzzle = object.transform.position
-                + right * (local.x * scale.x.abs())
-                + facing.cross(right) * (local.y * scale.y.abs())
-                + facing * depth;
+            let (muzzle, right, facing) = pet_mouth_basis(&object.transform, visual, viewer);
             // Grip the middle of the can sideways. Its local +Y runs from base
             // to lid, and its printed front (+Z) faces the player's view.
             let up = facing.cross(right).normalize_or_zero();
@@ -56938,7 +57411,8 @@ impl SceneManager {
             sprite.gift_enabled = enabled;
         }
     }
-    /// Round eligibility is separate from the physical cat and its generic cuddle.
+    /// Discard unfinished petting credit at a round boundary. Earned deliveries
+    /// and the physical cat visit continue independently of the round.
     pub fn reset_pet_gifts(&mut self) {
         for sprite in self
             .sprites
@@ -56948,11 +57422,7 @@ impl SceneManager {
             sprite.gift_enabled = false;
             sprite.gift_contact_seconds = 0.;
             sprite.gift_contact_sample = false;
-            sprite.fetch_pending = false;
-            sprite.gift_visit = false;
-            sprite.gift_earned = false;
         }
-        self.set_pet_drink_visual(None);
     }
     /// Start a fresh cuddle at handover. Time spent earning the gift does not count twice.
     pub fn pet_after_drink_pickup(&mut self, carrier: (u32, u32)) {
@@ -57018,7 +57488,7 @@ impl SceneManager {
             }
             if sprite.elapsed.is_none() {
                 sprite.idle += dt;
-                if (sprite.fetch_pending && sprite.gift_enabled && sprite.idle >= 0.15)
+                if (sprite.fetch_pending && sprite.idle >= 0.15)
                     || (sprite.config.ambient_interval > 0.
                         && sprite.idle >= sprite.config.ambient_interval
                         && sprite.since_trigger >= sprite.config.cooldown)
@@ -57040,15 +57510,6 @@ impl SceneManager {
                     }
                     sprite.elapsed = Some(0.);
                     sprite.begin_visit();
-                    sprite.gift_visit = sprite.fetch_pending && sprite.gift_enabled;
-                    if sprite.gift_visit {
-                        sprite.fetch_pending = false;
-                    }
-                    sprite.gift_earned = false;
-                    sprite.gift_contact_seconds = 0.;
-                    sprite.gift_contact_sample = false;
-                    sprite.pet_hold_remaining = 0.;
-                    sprite.pet_visit = None;
                     sprite.idle = 0.;
                     sprite.since_trigger = 0.;
                 }
@@ -57062,22 +57523,33 @@ impl SceneManager {
             sprite.pet_hold_remaining = (sprite.pet_hold_remaining - held_dt).max(0.);
             let mut timeline_dt = dt;
             if let Some(visit) = sprite.pet_visit.as_mut() {
+                let free_cuddle = sprite.free_cuddle
+                    && !sprite.fetch_pending
+                    && (!sprite.gift_visit || visit.after_gift);
+                let farewell_seconds = if !free_cuddle && visit.thanks_for_pet(sprite.fetch_pending)
+                {
+                    PET_PRAISE_SECONDS
+                } else {
+                    1.
+                };
                 if let Some(farewell) = visit.farewell.as_mut() {
                     let previous = *farewell;
                     *farewell += dt;
-                    // Farewell gets a full second at the endpoint before return.
-                    timeline_dt = (*farewell - 1.).max(0.) - (previous - 1.).max(0.);
+                    timeline_dt = (*farewell - farewell_seconds).max(0.)
+                        - (previous - farewell_seconds).max(0.);
                 } else {
                     visit.elapsed += dt;
                     if std::mem::take(&mut visit.contact_sample) {
                         visit.contact_seconds += dt.min(0.08);
                     }
-                    visit.without_contact =
-                        if held_dt > 0. || !visit.hands_tracked || visit.current_head_y.is_none() {
-                            0.
-                        } else {
-                            visit.without_contact + dt
-                        };
+                    visit.without_contact = if held_dt > 0.
+                        || (!free_cuddle
+                            && (!visit.hands_tracked || visit.current_head_y.is_none()))
+                    {
+                        0.
+                    } else {
+                        visit.without_contact + dt
+                    };
                     let standing = visit.hands_tracked
                         && visit.without_contact >= 0.6
                         && visit
@@ -57088,18 +57560,20 @@ impl SceneManager {
                     }
                     if sprite.gift_enabled
                         && !sprite.gift_visit
-                        && !sprite.gift_earned
+                        && !sprite.fetch_pending
                         && sprite.gift_contact_seconds >= DRINK_PET_SECONDS
                     {
-                        sprite.gift_earned = true;
                         sprite.fetch_pending = true;
-                        visit.farewell = Some(0.);
                     }
-                    let cuddle_complete =
-                        !visit.after_gift || visit.contact_seconds >= DRINK_PET_SECONDS;
-                    if (cuddle_complete && (standing || visit.elapsed >= 10.))
-                        || (visit.elapsed >= 10. && held_dt == 0.)
-                    {
+                    let leave = if free_cuddle {
+                        visit.without_contact >= 1.5
+                            && (visit.contact_seconds > 0. || visit.elapsed >= 10.)
+                    } else {
+                        visit.thanks_for_pet(sprite.fetch_pending)
+                            || (!visit.after_gift && (standing || visit.elapsed >= 10.))
+                            || (visit.elapsed >= 10. && held_dt == 0.)
+                    };
+                    if leave {
                         visit.farewell = Some(0.);
                     }
                     timeline_dt = 0.;
@@ -57112,7 +57586,7 @@ impl SceneManager {
                         - sprite.config.endpoint_pause)
                         * 0.5
                     + sprite.config.endpoint_pause;
-                if visit.farewell.is_some_and(|t| t >= 1.) {
+                if visit.farewell.is_some_and(|t| t >= farewell_seconds) {
                     *elapsed = elapsed.max(return_at);
                 }
             }
@@ -58592,6 +59066,8 @@ mod tests {
         let endpoint = scene.objects[&id].transform.position;
         let viewer = endpoint + Vec3::Y * 2.;
         let contact = endpoint - Vec3::Z * 0.55;
+        let first = scene.sprites[&id].visit_id;
+        assert_eq!(scene.pet_invitation(id), Some(first));
         for _ in 0..40 {
             scene.interact_sprites(Some(viewer), [Some(contact), None]);
             scene.update(0.05);
@@ -58613,25 +59089,32 @@ mod tests {
             !scene.sprites[&id].fetch_pending,
             "old contact cannot earn on the first live tick"
         );
-        for _ in 0..20 {
+        for _ in 0..25 {
             scene.interact_sprites(Some(viewer), [Some(contact), None]);
-            scene.update(0.05);
+            scene.update(0.0625);
         }
         assert!(
             !scene.sprites[&id].fetch_pending,
-            "1.0 live contact seconds is insufficient"
+            "1.5625 live contact seconds is insufficient"
         );
-        for _ in 0..14 {
-            scene.interact_sprites(Some(viewer), [Some(contact), None]);
-            scene.update(0.05);
-        }
+        assert_eq!(scene.pet_praise(id), None);
+        scene.interact_sprites(Some(viewer), [Some(contact), None]);
+        scene.update(0.0625);
         assert!(scene.sprites[&id].fetch_pending);
+        assert_eq!(scene.pet_praise(id), Some(first));
         assert!(
             scene.pet_drink_carrier(Some(viewer)).is_none(),
             "earning starts an empty return, never instant can spawn"
         );
-        let first = scene.sprites[&id].visit_id;
+        scene.reset_pet_gifts();
         scene.interact_sprites(Some(viewer), [None, None]);
+        scene.update(1.99);
+        assert_eq!(scene.pet_praise(id), Some(first));
+        assert_eq!(scene.objects[&id].transform.position, endpoint);
+        assert_eq!(scene.sprites[&id].elapsed, elapsed);
+        scene.update(0.02);
+        assert_eq!(scene.pet_praise(id), None);
+        assert!(scene.objects[&id].transform.position.distance(endpoint) > 0.);
         for _ in 0..100 {
             scene.update(0.05);
             if scene.sprites[&id].gift_visit {
@@ -58647,13 +59130,22 @@ mod tests {
             !scene.sprites[&id].fetch_pending,
             "one earned ticket buys one delivery"
         );
-        assert!(scene.pet_drink_carrier(Some(viewer)).is_some());
+        let carrier = scene.pet_drink_carrier(Some(viewer)).unwrap();
+        assert!(!carrier.available);
         let pose = scene.objects[&id].transform.position;
         let elapsed = scene.sprites[&id].elapsed;
         scene.reset_pet_gifts();
-        assert!(scene.pet_drink_carrier(Some(viewer)).is_none());
+        assert_eq!(
+            scene.pet_drink_carrier(Some(viewer)).unwrap().visit,
+            carrier.visit
+        );
         assert_eq!(scene.objects[&id].transform.position, pose);
         assert_eq!(scene.sprites[&id].elapsed, elapsed);
+        scene.update(2.);
+        assert!(scene.pet_drink_carrier(Some(viewer)).unwrap().available);
+        scene.update(6.);
+        assert!(scene.trigger_sprite(id));
+        assert!(scene.pet_drink_carrier(Some(viewer)).is_none());
     }
     #[test]
     fn sprite_drink_carrier_follows_walking_heading_and_has_distinct_visit_identity() {
@@ -58964,7 +59456,7 @@ mod tests {
         assert_eq!(scene.objects[&id].sprite.unwrap().frame, 8);
     }
     #[test]
-    fn sprite_pet_after_drink_pickup_requires_fresh_contact_before_standup_farewell() {
+    fn sprite_pet_after_drink_pickup_thanks_once_then_leaves_without_withdrawal() {
         let (mut scene, id) = petting_scene();
         scene.set_pet_gift_enabled(true);
         scene.sprites.get_mut(&id).unwrap().fetch_pending = true;
@@ -59015,26 +59507,18 @@ mod tests {
             "standing after only 1.0 fresh contact seconds cannot end the second cuddle"
         );
         assert_eq!(scene.objects[&id].transform.position, endpoint);
+        assert_eq!(scene.pet_praise(id), None);
         for _ in 0..14 {
-            assert_eq!(
-                scene.interact_sprites(Some(viewer), [Some(contact), None]),
-                1
-            );
+            scene.interact_sprites(Some(viewer), [Some(contact), None]);
             scene.update(0.05);
         }
-        scene.interact_sprites(Some(standing), [Some(withdrawn), None]);
-        scene.update(0.2);
-        scene.update(0.6);
-        assert!(
-            scene.sprites[&id]
-                .pet_visit
-                .as_ref()
-                .unwrap()
-                .farewell
-                .is_some(),
-            "standing after another 0.7 contact seconds may begin farewell"
-        );
+        assert_eq!(scene.pet_praise(id), Some(carrier.visit.1));
+        scene.update(1.8);
         assert_eq!(scene.objects[&id].transform.position, endpoint);
+        scene.update(0.4);
+        assert_eq!(scene.pet_praise(id), None);
+        assert_ne!(scene.objects[&id].transform.position, endpoint);
+        assert!(!scene.sprites[&id].fetch_pending);
     }
     #[test]
     fn sprite_pet_standup_requires_withdrawal_and_valid_tracking() {
@@ -63130,6 +63614,43 @@ pub fn set_grid_visible(show: bool) {
             st.borrow_mut().set_grid_visible(show);
         }
     });
+}
+
+#[wasm_bindgen]
+pub fn set_person_frame(width: u32, height: u32, rgba: &[u8]) -> bool {
+    STATE.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|s| s.borrow_mut().set_person_frame(width, height, rgba))
+    })
+}
+
+#[wasm_bindgen]
+pub fn set_person_layer(depth_ndc: f32, opacity: f32, slope_x: f32, slope_y: f32) -> bool {
+    STATE.with(|slot| {
+        slot.borrow().as_ref().is_some_and(|s| {
+            s.borrow_mut()
+                .set_person_layer(depth_ndc, opacity, slope_x, slope_y)
+        })
+    })
+}
+
+#[wasm_bindgen]
+pub fn set_fixed_camera(eye: &[f32], forward: &[f32], up: &[f32], yfov: f32, aspect: f32) -> bool {
+    if eye.len() != 3 || forward.len() != 3 || up.len() != 3 {
+        return false;
+    }
+    STATE.with(|slot| {
+        slot.borrow().as_ref().is_some_and(|s| {
+            s.borrow_mut().set_fixed_camera(
+                glam::Vec3::from_slice(eye),
+                glam::Vec3::from_slice(forward),
+                glam::Vec3::from_slice(up),
+                yfov,
+                aspect,
+            )
+        })
+    })
 }
 
 #[wasm_bindgen]

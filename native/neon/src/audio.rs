@@ -339,6 +339,7 @@ mod android {
             asset!("round_start"),
             asset!("round_end"),
             asset!("ui_confirm"),
+            asset!("cat_meow"),
             asset!("neon_bar_intro"),
             asset!("neon_bar_drive"),
             asset!("neon_bar_final"),

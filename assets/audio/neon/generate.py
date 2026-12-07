@@ -15,6 +15,28 @@ manifest = []
 clips = {}
 
 
+def meow_sample(t, duration, phase, breath):
+    # A soft nasal onset opens into a vowel, then rounds off as pitch falls.
+    progress = t / duration
+    mouth = math.sin(math.pi * min(1, progress * 1.18)) ** 1.4
+    rise = 1 - math.exp(-progress * 14)
+    fall = 1 - .58 * progress ** 1.7
+    vibrato = 1 + .023 * math.sin(TAU * 11 * t) + .009 * math.sin(TAU * 29 * t)
+    pitch = (365 + 245 * rise) * fall * vibrato
+    phase += TAU * pitch / SR
+    first_formant = 430 + 625 * mouth
+    second_formant = 1250 + 1000 * mouth
+    voice = 0.
+    for harmonic in range(1, 10):
+        frequency = pitch * harmonic
+        body = math.exp(-.5 * ((frequency - first_formant) / 330) ** 2)
+        nasal = math.exp(-.5 * ((frequency - second_formant) / 480) ** 2)
+        weight = (.08 + .86 * body + .43 * nasal) / harmonic ** 1.15
+        voice += weight * math.sin(harmonic * phase + .16 * harmonic ** 2)
+    envelope = min(1, progress / .14) ** 1.5 * (1 - progress) ** .72
+    return phase, envelope * (voice + .11 * breath)
+
+
 def render(name, label, duration, kind, seed=1, strength=1, notes=(), spatial=True, gain=.65):
     rng = random.Random(seed)
     samples = []
@@ -45,6 +67,8 @@ def render(name, label, duration, kind, seed=1, strength=1, notes=(), spatial=Tr
         elif kind == 'miss':
             phase += TAU * (260 - 160 * t / duration) / SR
             x = .38 * math.sin(phase) * math.exp(-t * 11) + .18 * low * math.exp(-t * 16)
+        elif kind == 'meow':
+            phase, x = meow_sample(t, duration, phase, low)
         else:
             x = 0
             for start, frequency, amplitude in notes:
@@ -88,6 +112,8 @@ render('countdown_tick', 'Odpočet', .16, 'tone', notes=((0,660,.27),), spatial=
 render('round_start', 'Začátek kola', .85, 'tone', notes=((0,440,.23),(.10,659.25,.24),(.20,880,.26)), spatial=False)
 render('round_end', 'Konec kola', 1.1, 'tone', notes=((0,880,.21),(.14,659.25,.22),(.28,440,.26)), spatial=False)
 render('ui_confirm', 'Potvrzení v menu', .20, 'tone', notes=((0,880,.20),(.045,1320,.16)), spatial=False)
+
+render('cat_meow', 'Jemné mňouknutí', .52, 'meow', seed=419, gain=.6)
 
 from generate_music import generate as generate_music
 manifest.extend(generate_music(save, clips))

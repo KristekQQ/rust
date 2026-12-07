@@ -1064,6 +1064,33 @@ impl SceneManager {
             title, lines, width, height,
         )?)
     }
+    /// Immutable illustrated panel, published to render mirrors like a static text panel.
+    pub fn add_illustration_panel(
+        &mut self,
+        mesh: crate::gltf_loader::ImportedMesh,
+    ) -> Result<u32, String> {
+        let extent = Vec3::from_array(mesh.bounds_max) - Vec3::from_array(mesh.bounds_min);
+        if !extent.is_finite()
+            || extent.x <= 0.
+            || extent.y <= 0.
+            || mesh.indices.is_empty()
+            || mesh.indices.len() % 3 != 0
+            || mesh
+                .indices
+                .iter()
+                .any(|&i| i as usize >= mesh.vertices.len())
+        {
+            return Err("Invalid illustration mesh".into());
+        }
+        self.insert_info_panel(crate::info_panel::InfoPanel::from_render(
+            crate::info_panel::PanelKind::Text,
+            extent.x,
+            extent.y,
+            mesh,
+            0,
+            false,
+        ))
+    }
     fn insert_info_panel(&mut self, panel: crate::info_panel::InfoPanel) -> Result<u32, String> {
         let id = self.add_imported(
             Vec3::from_array(panel.mesh.bounds_min),

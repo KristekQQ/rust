@@ -518,11 +518,11 @@ pub(crate) struct SpriteController {
     pet_visit: Option<PetVisit>,
     visit_id: u32,
     gift_enabled: bool,
+    free_cuddle: bool,
     gift_contact_seconds: f32,
     gift_contact_sample: bool,
     fetch_pending: bool,
     gift_visit: bool,
-    gift_earned: bool,
     gift_viewer_y: Option<f32>,
 }
 enum FlockDrop {
@@ -538,9 +538,88 @@ pub(super) struct GroundDropCandidate {
     pub(super) aim: Option<Vec3>,
 }
 
+/// The visible muzzle moves between the front, side and overhead artwork.
+fn pet_mouth_basis(
+    transform: &crate::scene::Transform,
+    visual: SpriteVisual,
+    viewer: Option<Vec3>,
+) -> (Vec3, Vec3, Vec3) {
+    let yaw = transform.rotation.y;
+    let heading = Vec3::new(yaw.sin(), 0., yaw.cos());
+    let heading_right = Vec3::new(heading.z, 0., -heading.x);
+    let directional = visual
+        .directional_view
+        .is_some_and(|v| visual.frame < v.frames);
+    let delta = viewer
+        .filter(|v| v.is_finite())
+        .map_or(Vec3::Z, |v| v - transform.position);
+    let toward = if delta.length_squared() > 0.0000000001 {
+        delta.normalize()
+    } else {
+        Vec3::Z
+    };
+    let mut right = Vec3::new(toward.z, 0., -toward.x).normalize_or_zero();
+    if right.length_squared() < 0.5 {
+        right = if directional { -heading_right } else { Vec3::X };
+    }
+    let elevation = toward.y.clamp(-1., 1.).asin();
+    let mut facing = toward;
+    let mut local = glam::Vec2::new(0.28, 0.54);
+    let mut depth = 0.;
+    if directional {
+        let horizontal = Vec3::new(delta.x, 0., delta.z);
+        let to_camera = if horizontal.length_squared() > 0.0000000001 {
+            horizontal.normalize()
+        } else {
+            -heading
+        };
+        let azimuth = to_camera.dot(heading_right).atan2(to_camera.dot(heading));
+        let sector = (azimuth.abs() / std::f32::consts::FRAC_PI_4 + 0.5).floor() as u32;
+        local = match sector {
+            0 => glam::Vec2::new(0.10, 0.525),
+            1 => glam::Vec2::new(0.21, 0.54),
+            2 => glam::Vec2::new(0.28, 0.55),
+            3 => glam::Vec2::new(0.18, 0.54),
+            _ => glam::Vec2::new(0., 0.54),
+        };
+        if azimuth > 0. && sector > 0 && sector < 4 {
+            local.x = -local.x;
+        }
+        if sector >= 3 {
+            depth = -0.06;
+        }
+        let pitch = elevation.clamp(-65_f32.to_radians(), 65_f32.to_radians());
+        facing = right.cross(Vec3::Y) * pitch.cos() + Vec3::Y * pitch.sin();
+    } else if let Some(view) = visual.elevated_view {
+        let top = view.elevation > 0. && view.selected(elevation);
+        if top && visual.directional_view.is_some() {
+            right = heading_right;
+        }
+        let pitch = view.viewer_pitch(elevation);
+        facing = right.cross(Vec3::Y) * pitch.cos() + Vec3::Y * pitch.sin();
+        if view.elevation < 0. && view.selected(elevation) {
+            right = underside_right(facing, heading);
+        }
+        if top {
+            local = glam::Vec2::new(0.042, 0.230);
+        }
+    }
+    let scale = transform.scale;
+    let muzzle = transform.position
+        + right * (local.x * scale.x.abs())
+        + facing.cross(right) * (local.y * scale.y.abs())
+        + facing * depth;
+    (muzzle, right, facing)
+}
+
 impl SpriteController {
     fn begin_visit(&mut self) {
         self.visit_id = self.visit_id.wrapping_add(1);
+        self.gift_visit = std::mem::take(&mut self.fetch_pending);
+        self.gift_contact_seconds = 0.;
+        self.gift_contact_sample = false;
+        self.pet_hold_remaining = 0.;
+        self.pet_visit = None;
         if self.config.flock_jitter.is_some() && self.config.ground_drop.is_some() {
             // Draw once for this bird's visit. Keep the same choice while it is in flight.
             let seed =
@@ -557,6 +636,7 @@ impl SpriteController {
 }
 
 const DRINK_PET_SECONDS: f32 = 1.6;
+const PET_PRAISE_SECONDS: f32 = 2.;
 struct PetVisit {
     contact_seconds: f32,
     contact_sample: bool,
@@ -568,6 +648,11 @@ struct PetVisit {
     hands_tracked: bool,
     contact_hand: Option<usize>,
     without_contact: f32,
+}
+impl PetVisit {
+    fn thanks_for_pet(&self, fetch_pending: bool) -> bool {
+        fetch_pending || (self.after_gift && self.contact_seconds >= DRINK_PET_SECONDS)
+    }
 }
 impl SpriteConfig {
     /// Position offset and full forward-path tangent at the existing eased progress.
@@ -1014,6 +1099,7 @@ impl SceneManager {
             self.sprites.get(&id).map_or((false, false), |sprite| {
                 (sprite.gift_enabled, sprite.fetch_pending)
             });
+        let free_cuddle = self.sprites.get(&id).is_some_and(|s| s.free_cuddle);
         self.sprites.insert(
             id,
             SpriteController {
@@ -1036,11 +1122,11 @@ impl SceneManager {
                 pet_visit: None,
                 visit_id,
                 gift_enabled,
+                free_cuddle,
                 fetch_pending,
                 gift_contact_seconds: 0.,
                 gift_contact_sample: false,
                 gift_visit: false,
-                gift_earned: false,
                 gift_viewer_y: None,
             },
         );
@@ -1062,15 +1148,6 @@ impl SceneManager {
         }
         sprite.elapsed = Some(0.);
         sprite.begin_visit();
-        sprite.gift_visit = sprite.fetch_pending && sprite.gift_enabled;
-        if sprite.gift_visit {
-            sprite.fetch_pending = false;
-        }
-        sprite.gift_earned = false;
-        sprite.gift_contact_seconds = 0.;
-        sprite.gift_contact_sample = false;
-        sprite.pet_hold_remaining = 0.;
-        sprite.pet_visit = None;
         sprite.since_trigger = 0.;
         sprite.idle = 0.;
         if let Some(object) = self.objects.get_mut(&id) {
@@ -1410,6 +1487,68 @@ impl SceneManager {
             }
         }
     }
+    /// An unpetted companion actually waiting within reach, once identified per visit.
+    pub fn pet_invitation(&self, id: u32) -> Option<u32> {
+        let sprite = self.sprites.get(&id)?;
+        let config = &sprite.config;
+        let elapsed = sprite.elapsed?;
+        let arrival = config.start_pause
+            + (config.duration - config.start_pause - config.endpoint_pause) * 0.5;
+        let object = self.objects.get(&id)?;
+        (config.pettable
+            && !sprite.gift_visit
+            && sprite.pet_visit.is_none()
+            && object.sprite?.visible
+            && (arrival..arrival + config.endpoint_pause).contains(&elapsed))
+        .then_some(sprite.visit_id)
+    }
+
+    /// The visit thanking the player for a full cuddle before or after delivery.
+    pub fn pet_praise(&self, id: u32) -> Option<u32> {
+        let sprite = self.sprites.get(&id)?;
+        let visit = sprite.pet_visit.as_ref()?;
+        (visit.farewell? < PET_PRAISE_SECONDS
+            && (!sprite.free_cuddle || sprite.fetch_pending)
+            && visit.thanks_for_pet(sprite.fetch_pending))
+        .then_some(sprite.visit_id)
+    }
+
+    /// Enable unhurried petting between rounds, independently of item eligibility.
+    pub fn set_pet_free_cuddle(&mut self, id: u32, enabled: bool) {
+        if let Some(sprite) = self.sprites.get_mut(&id) {
+            if sprite.free_cuddle && !enabled {
+                if let Some(visit) = sprite.pet_visit.as_mut() {
+                    visit.elapsed = 0.;
+                }
+            }
+            sprite.free_cuddle = enabled;
+            if enabled && !sprite.fetch_pending {
+                if let Some(visit) = sprite.pet_visit.as_mut() {
+                    if visit.after_gift && visit.farewell.is_some_and(|t| t < PET_PRAISE_SECONDS) {
+                        visit.farewell = None;
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn pet_cuddle_praise(&self, id: u32) -> Option<u32> {
+        let sprite = self.sprites.get(&id)?;
+        let visit = sprite.pet_visit.as_ref()?;
+        (sprite.free_cuddle
+            && !sprite.fetch_pending
+            && (!sprite.gift_visit || visit.after_gift)
+            && visit.farewell.is_none()
+            && sprite.pet_hold_remaining > 0.
+            && visit.contact_seconds >= DRINK_PET_SECONDS)
+            .then_some(sprite.visit_id)
+    }
+
+    pub fn pet_mouth_position(&self, id: u32, viewer: Vec3) -> Option<Vec3> {
+        let object = self.objects.get(&id)?;
+        Some(pet_mouth_basis(&object.transform, object.sprite?, Some(viewer)).0)
+    }
+
     /// Match the authoritative player's rendered billboard mouth. Looking around
     /// without translating the viewer does not change the attachment or rotate can.
     pub fn pet_drink_carrier(&self, viewer: Option<Vec3>) -> Option<crate::xp_drink::DrinkCarrier> {
@@ -1432,71 +1571,7 @@ impl SceneManager {
             {
                 return None;
             }
-            let yaw = object.transform.rotation.y;
-            let heading = Vec3::new(yaw.sin(), 0., yaw.cos());
-            let heading_right = Vec3::new(heading.z, 0., -heading.x);
-            let directional = visual
-                .directional_view
-                .is_some_and(|v| visual.frame < v.frames);
-            let delta = viewer
-                .filter(|v| v.is_finite())
-                .map_or(Vec3::Z, |v| v - object.transform.position);
-            let toward = if delta.length_squared() > 0.0000000001 {
-                delta.normalize()
-            } else {
-                Vec3::Z
-            };
-            let mut right = Vec3::new(toward.z, 0., -toward.x).normalize_or_zero();
-            if right.length_squared() < 0.5 {
-                right = if directional { -heading_right } else { Vec3::X };
-            }
-            let elevation = toward.y.clamp(-1., 1.).asin();
-            let mut facing = toward;
-            let mut local = glam::Vec2::new(0.28, 0.54);
-            let mut depth = 0.;
-            if directional {
-                let horizontal = Vec3::new(delta.x, 0., delta.z);
-                let to_camera = if horizontal.length_squared() > 0.0000000001 {
-                    horizontal.normalize()
-                } else {
-                    -heading
-                };
-                let azimuth = to_camera.dot(heading_right).atan2(to_camera.dot(heading));
-                let sector = (azimuth.abs() / std::f32::consts::FRAC_PI_4 + 0.5).floor() as u32;
-                local = match sector {
-                    0 => glam::Vec2::new(0.10, 0.525),
-                    1 => glam::Vec2::new(0.21, 0.54),
-                    2 => glam::Vec2::new(0.28, 0.55),
-                    3 => glam::Vec2::new(0.18, 0.54),
-                    _ => glam::Vec2::new(0., 0.54),
-                };
-                if azimuth > 0. && sector > 0 && sector < 4 {
-                    local.x = -local.x;
-                }
-                if sector >= 3 {
-                    depth = -0.06;
-                }
-                let pitch = elevation.clamp(-65_f32.to_radians(), 65_f32.to_radians());
-                facing = right.cross(Vec3::Y) * pitch.cos() + Vec3::Y * pitch.sin();
-            } else if let Some(view) = visual.elevated_view {
-                let top = view.elevation > 0. && view.selected(elevation);
-                if top && visual.directional_view.is_some() {
-                    right = heading_right;
-                }
-                let pitch = view.viewer_pitch(elevation);
-                facing = right.cross(Vec3::Y) * pitch.cos() + Vec3::Y * pitch.sin();
-                if view.elevation < 0. && view.selected(elevation) {
-                    right = underside_right(facing, heading);
-                }
-                if top {
-                    local = glam::Vec2::new(0.042, 0.230);
-                }
-            }
-            let scale = object.transform.scale;
-            let muzzle = object.transform.position
-                + right * (local.x * scale.x.abs())
-                + facing.cross(right) * (local.y * scale.y.abs())
-                + facing * depth;
+            let (muzzle, right, facing) = pet_mouth_basis(&object.transform, visual, viewer);
             // Grip the middle of the can sideways. Its local +Y runs from base
             // to lid, and its printed front (+Z) faces the player's view.
             let up = facing.cross(right).normalize_or_zero();
@@ -1523,7 +1598,8 @@ impl SceneManager {
             sprite.gift_enabled = enabled;
         }
     }
-    /// Round eligibility is separate from the physical cat and its generic cuddle.
+    /// Discard unfinished petting credit at a round boundary. Earned deliveries
+    /// and the physical cat visit continue independently of the round.
     pub fn reset_pet_gifts(&mut self) {
         for sprite in self
             .sprites
@@ -1533,11 +1609,7 @@ impl SceneManager {
             sprite.gift_enabled = false;
             sprite.gift_contact_seconds = 0.;
             sprite.gift_contact_sample = false;
-            sprite.fetch_pending = false;
-            sprite.gift_visit = false;
-            sprite.gift_earned = false;
         }
-        self.set_pet_drink_visual(None);
     }
     /// Start a fresh cuddle at handover. Time spent earning the gift does not count twice.
     pub fn pet_after_drink_pickup(&mut self, carrier: (u32, u32)) {
@@ -1603,7 +1675,7 @@ impl SceneManager {
             }
             if sprite.elapsed.is_none() {
                 sprite.idle += dt;
-                if (sprite.fetch_pending && sprite.gift_enabled && sprite.idle >= 0.15)
+                if (sprite.fetch_pending && sprite.idle >= 0.15)
                     || (sprite.config.ambient_interval > 0.
                         && sprite.idle >= sprite.config.ambient_interval
                         && sprite.since_trigger >= sprite.config.cooldown)
@@ -1625,15 +1697,6 @@ impl SceneManager {
                     }
                     sprite.elapsed = Some(0.);
                     sprite.begin_visit();
-                    sprite.gift_visit = sprite.fetch_pending && sprite.gift_enabled;
-                    if sprite.gift_visit {
-                        sprite.fetch_pending = false;
-                    }
-                    sprite.gift_earned = false;
-                    sprite.gift_contact_seconds = 0.;
-                    sprite.gift_contact_sample = false;
-                    sprite.pet_hold_remaining = 0.;
-                    sprite.pet_visit = None;
                     sprite.idle = 0.;
                     sprite.since_trigger = 0.;
                 }
@@ -1647,22 +1710,33 @@ impl SceneManager {
             sprite.pet_hold_remaining = (sprite.pet_hold_remaining - held_dt).max(0.);
             let mut timeline_dt = dt;
             if let Some(visit) = sprite.pet_visit.as_mut() {
+                let free_cuddle = sprite.free_cuddle
+                    && !sprite.fetch_pending
+                    && (!sprite.gift_visit || visit.after_gift);
+                let farewell_seconds = if !free_cuddle && visit.thanks_for_pet(sprite.fetch_pending)
+                {
+                    PET_PRAISE_SECONDS
+                } else {
+                    1.
+                };
                 if let Some(farewell) = visit.farewell.as_mut() {
                     let previous = *farewell;
                     *farewell += dt;
-                    // Farewell gets a full second at the endpoint before return.
-                    timeline_dt = (*farewell - 1.).max(0.) - (previous - 1.).max(0.);
+                    timeline_dt = (*farewell - farewell_seconds).max(0.)
+                        - (previous - farewell_seconds).max(0.);
                 } else {
                     visit.elapsed += dt;
                     if std::mem::take(&mut visit.contact_sample) {
                         visit.contact_seconds += dt.min(0.08);
                     }
-                    visit.without_contact =
-                        if held_dt > 0. || !visit.hands_tracked || visit.current_head_y.is_none() {
-                            0.
-                        } else {
-                            visit.without_contact + dt
-                        };
+                    visit.without_contact = if held_dt > 0.
+                        || (!free_cuddle
+                            && (!visit.hands_tracked || visit.current_head_y.is_none()))
+                    {
+                        0.
+                    } else {
+                        visit.without_contact + dt
+                    };
                     let standing = visit.hands_tracked
                         && visit.without_contact >= 0.6
                         && visit
@@ -1673,18 +1747,20 @@ impl SceneManager {
                     }
                     if sprite.gift_enabled
                         && !sprite.gift_visit
-                        && !sprite.gift_earned
+                        && !sprite.fetch_pending
                         && sprite.gift_contact_seconds >= DRINK_PET_SECONDS
                     {
-                        sprite.gift_earned = true;
                         sprite.fetch_pending = true;
-                        visit.farewell = Some(0.);
                     }
-                    let cuddle_complete =
-                        !visit.after_gift || visit.contact_seconds >= DRINK_PET_SECONDS;
-                    if (cuddle_complete && (standing || visit.elapsed >= 10.))
-                        || (visit.elapsed >= 10. && held_dt == 0.)
-                    {
+                    let leave = if free_cuddle {
+                        visit.without_contact >= 1.5
+                            && (visit.contact_seconds > 0. || visit.elapsed >= 10.)
+                    } else {
+                        visit.thanks_for_pet(sprite.fetch_pending)
+                            || (!visit.after_gift && (standing || visit.elapsed >= 10.))
+                            || (visit.elapsed >= 10. && held_dt == 0.)
+                    };
+                    if leave {
                         visit.farewell = Some(0.);
                     }
                     timeline_dt = 0.;
@@ -1697,7 +1773,7 @@ impl SceneManager {
                         - sprite.config.endpoint_pause)
                         * 0.5
                     + sprite.config.endpoint_pause;
-                if visit.farewell.is_some_and(|t| t >= 1.) {
+                if visit.farewell.is_some_and(|t| t >= farewell_seconds) {
                     *elapsed = elapsed.max(return_at);
                 }
             }
@@ -3177,6 +3253,8 @@ mod tests {
         let endpoint = scene.objects[&id].transform.position;
         let viewer = endpoint + Vec3::Y * 2.;
         let contact = endpoint - Vec3::Z * 0.55;
+        let first = scene.sprites[&id].visit_id;
+        assert_eq!(scene.pet_invitation(id), Some(first));
         for _ in 0..40 {
             scene.interact_sprites(Some(viewer), [Some(contact), None]);
             scene.update(0.05);
@@ -3198,25 +3276,32 @@ mod tests {
             !scene.sprites[&id].fetch_pending,
             "old contact cannot earn on the first live tick"
         );
-        for _ in 0..20 {
+        for _ in 0..25 {
             scene.interact_sprites(Some(viewer), [Some(contact), None]);
-            scene.update(0.05);
+            scene.update(0.0625);
         }
         assert!(
             !scene.sprites[&id].fetch_pending,
-            "1.0 live contact seconds is insufficient"
+            "1.5625 live contact seconds is insufficient"
         );
-        for _ in 0..14 {
-            scene.interact_sprites(Some(viewer), [Some(contact), None]);
-            scene.update(0.05);
-        }
+        assert_eq!(scene.pet_praise(id), None);
+        scene.interact_sprites(Some(viewer), [Some(contact), None]);
+        scene.update(0.0625);
         assert!(scene.sprites[&id].fetch_pending);
+        assert_eq!(scene.pet_praise(id), Some(first));
         assert!(
             scene.pet_drink_carrier(Some(viewer)).is_none(),
             "earning starts an empty return, never instant can spawn"
         );
-        let first = scene.sprites[&id].visit_id;
+        scene.reset_pet_gifts();
         scene.interact_sprites(Some(viewer), [None, None]);
+        scene.update(1.99);
+        assert_eq!(scene.pet_praise(id), Some(first));
+        assert_eq!(scene.objects[&id].transform.position, endpoint);
+        assert_eq!(scene.sprites[&id].elapsed, elapsed);
+        scene.update(0.02);
+        assert_eq!(scene.pet_praise(id), None);
+        assert!(scene.objects[&id].transform.position.distance(endpoint) > 0.);
         for _ in 0..100 {
             scene.update(0.05);
             if scene.sprites[&id].gift_visit {
@@ -3232,13 +3317,22 @@ mod tests {
             !scene.sprites[&id].fetch_pending,
             "one earned ticket buys one delivery"
         );
-        assert!(scene.pet_drink_carrier(Some(viewer)).is_some());
+        let carrier = scene.pet_drink_carrier(Some(viewer)).unwrap();
+        assert!(!carrier.available);
         let pose = scene.objects[&id].transform.position;
         let elapsed = scene.sprites[&id].elapsed;
         scene.reset_pet_gifts();
-        assert!(scene.pet_drink_carrier(Some(viewer)).is_none());
+        assert_eq!(
+            scene.pet_drink_carrier(Some(viewer)).unwrap().visit,
+            carrier.visit
+        );
         assert_eq!(scene.objects[&id].transform.position, pose);
         assert_eq!(scene.sprites[&id].elapsed, elapsed);
+        scene.update(2.);
+        assert!(scene.pet_drink_carrier(Some(viewer)).unwrap().available);
+        scene.update(6.);
+        assert!(scene.trigger_sprite(id));
+        assert!(scene.pet_drink_carrier(Some(viewer)).is_none());
     }
     #[test]
     fn sprite_drink_carrier_follows_walking_heading_and_has_distinct_visit_identity() {
@@ -3549,7 +3643,7 @@ mod tests {
         assert_eq!(scene.objects[&id].sprite.unwrap().frame, 8);
     }
     #[test]
-    fn sprite_pet_after_drink_pickup_requires_fresh_contact_before_standup_farewell() {
+    fn sprite_pet_after_drink_pickup_thanks_once_then_leaves_without_withdrawal() {
         let (mut scene, id) = petting_scene();
         scene.set_pet_gift_enabled(true);
         scene.sprites.get_mut(&id).unwrap().fetch_pending = true;
@@ -3600,26 +3694,18 @@ mod tests {
             "standing after only 1.0 fresh contact seconds cannot end the second cuddle"
         );
         assert_eq!(scene.objects[&id].transform.position, endpoint);
+        assert_eq!(scene.pet_praise(id), None);
         for _ in 0..14 {
-            assert_eq!(
-                scene.interact_sprites(Some(viewer), [Some(contact), None]),
-                1
-            );
+            scene.interact_sprites(Some(viewer), [Some(contact), None]);
             scene.update(0.05);
         }
-        scene.interact_sprites(Some(standing), [Some(withdrawn), None]);
-        scene.update(0.2);
-        scene.update(0.6);
-        assert!(
-            scene.sprites[&id]
-                .pet_visit
-                .as_ref()
-                .unwrap()
-                .farewell
-                .is_some(),
-            "standing after another 0.7 contact seconds may begin farewell"
-        );
+        assert_eq!(scene.pet_praise(id), Some(carrier.visit.1));
+        scene.update(1.8);
         assert_eq!(scene.objects[&id].transform.position, endpoint);
+        scene.update(0.4);
+        assert_eq!(scene.pet_praise(id), None);
+        assert_ne!(scene.objects[&id].transform.position, endpoint);
+        assert!(!scene.sprites[&id].fetch_pending);
     }
     #[test]
     fn sprite_pet_standup_requires_withdrawal_and_valid_tracking() {

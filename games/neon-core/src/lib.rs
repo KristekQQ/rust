@@ -3,6 +3,8 @@
 pub mod content;
 pub mod game;
 mod initials;
+mod pinky_ink;
+mod pinky_prompt;
 pub mod scores;
 
 pub use content::Content;

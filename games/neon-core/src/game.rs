@@ -68,6 +68,7 @@ pub struct Game {
     cues: Vec<Cue>,
     cursors: BTreeMap<String, usize>,
     pub flying: Vec<u32>,
+    pinky: Option<crate::pinky_prompt::PinkyPrompt>,
     xp_drink: webgpu_wasm::xp_drink::XpDrink,
     fragments: BTreeSet<u32>,
     indicators: Vec<(u32, String, u32, Vec3)>,
@@ -151,6 +152,10 @@ impl Game {
             cues,
             cursors: BTreeMap::new(),
             flying: Vec::new(),
+            pinky: id(&content.refs["stealthCat"])
+                .ok()
+                .map(|cat| crate::pinky_prompt::PinkyPrompt::new(scene, cat))
+                .transpose()?,
             xp_drink: Default::default(),
             fragments: BTreeSet::new(),
             indicators,
@@ -218,6 +223,9 @@ impl Game {
         id(&self.refs[name])
     }
     pub fn reset_tracking(&mut self, scene: &mut SceneManager) {
+        if let Some(pinky) = &mut self.pinky {
+            pinky.hide(scene);
+        }
         scene.set_sprite_target_player(None, false);
         self.player.reset_tracking(scene);
         self.place_xp_drink(scene, None);
@@ -246,10 +254,19 @@ impl Game {
         self.music_bar = None;
         self.audio_swing_at = [-1.; 2];
         self.audio.emit("round_start", None, 0.55, 1., 3);
+        // A drink earned in play and sipped between rounds starts with a full timer.
+        let saved_boost =
+            self.round.is_some_and(|r| r.finished()) && self.score.cat_wild_remaining() > 0.;
         self.round = RoundClock::new(60.);
         scene.take_pet_gift_origin();
-        self.reset_xp_drink(scene);
+        scene.reset_pet_gifts();
+        if let Ok(cat) = self.ref_id("stealthCat") {
+            scene.set_pet_free_cuddle(cat, false);
+        }
         self.score.reset();
+        if saved_boost {
+            self.score.activate_cat_wild();
+        }
         self.score.set_chain_mode(true);
         scene.set_pet_gift_enabled(self.ref_id("xpDrink").is_ok());
         self.cuts = 0;
@@ -333,13 +350,18 @@ impl Game {
             self.player.update_head(scene, input.head)?;
         }
         let was_finished = self.round.is_some_and(|r| r.finished());
-        self.score.advance_cat_wild(dt);
+        if !was_finished {
+            self.score.advance_cat_wild(dt);
+        }
         if let Some(round) = &mut self.round {
             round.advance(dt);
         }
         if !was_finished && self.round.is_some_and(|r| r.finished()) {
             self.score.advance_cat_wild(self.score.cat_wild_remaining());
-            self.reset_xp_drink(scene);
+            scene.set_pet_gift_enabled(false);
+            if let Ok(cat) = self.ref_id("stealthCat") {
+                scene.set_pet_free_cuddle(cat, true);
+            }
             self.audio.emit("round_end", None, 0.6, 1., 3);
             self.score.bank_all();
             self.display.sync_chains(scene, &self.score.chains);
@@ -349,10 +371,9 @@ impl Game {
         }
         scene.take_pet_gift_origin();
         let carrier = scene.pet_drink_carrier(input.head.map(|head| head.w_axis.truncate()));
-        let enabled = self.round.is_some_and(|round| !round.finished())
-            && self.score.cat_wild_remaining() <= 0.
-            && self.ref_id("xpDrink").is_ok();
-        self.xp_drink.follow_carrier(carrier, enabled);
+        // Round eligibility governs earning. A promised or held drink has its own lifetime.
+        self.xp_drink
+            .follow_carrier(carrier, self.ref_id("xpDrink").is_ok());
         let previous_hand = self.xp_drink.held_hand();
         let (bottle, consumed) = self.xp_drink.update(dt, input.head, input.hands);
         if previous_hand.is_none() && self.xp_drink.held_hand().is_some() {
@@ -362,7 +383,12 @@ impl Game {
         }
         scene.set_pet_drink_visual(self.xp_drink.carried_visit());
         self.place_xp_drink(scene, bottle);
-        if consumed && self.round.is_some_and(|round| !round.finished()) {
+        let offer =
+            carrier.filter(|c| c.available && self.xp_drink.carried_visit() == Some(c.visit));
+        if let Some(pinky) = &mut self.pinky {
+            pinky.update(scene, &mut self.audio, input.head.unwrap(), dt, offer);
+        }
+        if consumed {
             self.score.activate_cat_wild();
             if let Some(hand) = previous_hand {
                 self.haptics[hand] = 0.65;
@@ -509,15 +535,6 @@ impl Game {
             scene.set_object_rotation(id, Vec3::new(x, y, z));
         } else {
             scene.set_object_position(id, HIDDEN);
-        }
-    }
-    fn reset_xp_drink(&mut self, scene: &mut SceneManager) {
-        self.xp_drink.reset();
-        scene.reset_pet_gifts();
-        scene.set_pet_drink_visual(None);
-        self.place_xp_drink(scene, None);
-        for hand in 0..2 {
-            self.player.set_hand_suppressed(hand, false);
         }
     }
     pub fn spawn(

@@ -280,18 +280,154 @@ fn full_native_minute_plays_all_authored_cues_and_149_authored_targets() {
 }
 
 #[test]
+fn pinky_letters_rise_in_world_space_and_separate_at_eye_level() {
+    let (mut scene, content) = load();
+    let mut game = Game::new(&mut scene, &content, None).unwrap();
+    game.start(&mut scene).unwrap();
+    let cat = game.ref_id("stealthCat").unwrap();
+    assert!(scene.trigger_sprite(cat));
+    scene.update(7.);
+    let mut input = frame();
+    input.dt = 0.05;
+    let eye = input.head.unwrap().w_axis.truncate();
+    // Even a rolled headset looking forward should send the word into the arena.
+    input.head = Some(Mat4::from_rotation_translation(
+        glam::Quat::from_rotation_z(1.85),
+        eye,
+    ));
+    let muzzle = scene.pet_mouth_position(cat, eye).unwrap();
+    game.tick(&mut scene, input).unwrap();
+    let id = *scene
+        .objects()
+        .iter()
+        .find(|(_, obj)| obj.transform.position.distance(muzzle) < 0.001)
+        .unwrap()
+        .0;
+    let top = Vec3::new(
+        (muzzle.x - eye.x).clamp(-0.38, 0.38) + eye.x,
+        eye.y,
+        eye.z - 1.30,
+    );
+    // Turn away after the sound. The word should continue along the original path.
+    input.head = Some(Mat4::from_rotation_translation(
+        glam::Quat::from_rotation_y(0.8),
+        eye,
+    ));
+    for _ in 0..30 {
+        scene.update(input.dt);
+        game.tick(&mut scene, input).unwrap();
+    }
+    let p = scene.objects()[&id].transform.position;
+    assert!(p.y > muzzle.y + 0.5 && p.y < eye.y && p.z < muzzle.z);
+    for _ in 0..15 {
+        scene.update(input.dt);
+        game.tick(&mut scene, input).unwrap();
+    }
+    assert!(scene.objects()[&id].transform.position.y < -100.);
+    let fragments: Vec<_> = scene
+        .objects()
+        .iter()
+        .filter(|(_, obj)| {
+            let t = &obj.transform;
+            t.position.distance(top) < 0.14 && (0.75..1.).contains(&t.scale.x)
+        })
+        .collect();
+    assert_eq!(fragments.len(), 3);
+    assert!(
+        fragments[0]
+            .1
+            .transform
+            .position
+            .distance(fragments[2].1.transform.position)
+            > 0.08
+    );
+    let ids: Vec<_> = fragments.into_iter().map(|(&id, _)| id).collect();
+    for _ in 0..20 {
+        scene.update(input.dt);
+        game.tick(&mut scene, input).unwrap();
+    }
+    assert!(ids
+        .iter()
+        .all(|id| scene.objects()[id].transform.position.y < -100.));
+}
+
+#[test]
+fn pinky_repeats_words_with_each_meow_then_praises_once() {
+    let (mut scene, content) = load();
+    let mut game = Game::new(&mut scene, &content, None).unwrap();
+    game.start(&mut scene).unwrap();
+    game.cue_index = usize::MAX;
+    let cat = game.ref_id("stealthCat").unwrap();
+    assert!(scene.trigger_sprite(cat));
+    scene.update(7.);
+    let mut input = frame();
+    input.dt = 0.05;
+    let mut calls = std::collections::BTreeMap::new();
+    let mut captions = Vec::new();
+    for tick in 0..205 {
+        if tick == 130 {
+            let pose = &scene.objects()[&cat].transform;
+            let heading = Vec3::new(pose.rotation.y.sin(), 0., pose.rotation.y.cos());
+            let pitch = 65_f32.to_radians();
+            let cheek = pose.position + (Vec3::Y * pitch.cos() - heading * pitch.sin()) * 0.55;
+            input.hands[0] = Some(Mat4::from_translation(cheek));
+        }
+        scene.update(input.dt);
+        game.tick(&mut scene, input).unwrap();
+        for e in &game.audio.snapshot().events {
+            if e.clip == "cat_meow" {
+                if calls.insert(e.id, e.at).is_none() {
+                    let muzzle = Vec3::from(e.position.unwrap());
+                    let (id, _) = scene
+                        .objects()
+                        .iter()
+                        .find(|(_, o)| {
+                            o.transform.position.distance(muzzle) < 0.001
+                                && (o.transform.scale.x - 0.4).abs() < 0.001
+                        })
+                        .expect("every audible meow launches fresh lettering from Pinky");
+                    captions.push(*id);
+                }
+            }
+        }
+    }
+    let times: Vec<_> = calls.into_values().collect();
+    let last = times.len() - 1;
+    assert!((2..=3).contains(&last));
+    assert!(times[0] <= 0.051, "arrival is immediate");
+    assert!(captions[..last].iter().all(|id| *id == captions[0]));
+    assert_ne!(captions[last], captions[0]);
+    assert!(times[..last]
+        .windows(2)
+        .all(|t| (3.0..=5.051).contains(&(t[1] - t[0]))));
+    assert!(
+        (8.1..8.26).contains(&times[last]),
+        "praise follows 1.6s of petting immediately"
+    );
+}
+
+#[test]
 fn cat_xp_drink_consumes_upright_at_face_without_trigger_then_boosts_future_points() {
-    cat_xp_drink_gameplay_with_pickup_orientation(glam::Quat::IDENTITY);
+    cat_xp_drink_gameplay_with_pickup_orientation(glam::Quat::IDENTITY, false);
 }
 
 #[test]
 fn cat_xp_drink_quarter_turned_pickup_keeps_sword_mapping_then_tip_boosts_score() {
-    cat_xp_drink_gameplay_with_pickup_orientation(glam::Quat::from_rotation_z(
-        std::f32::consts::FRAC_PI_2,
-    ));
+    cat_xp_drink_gameplay_with_pickup_orientation(
+        glam::Quat::from_rotation_z(std::f32::consts::FRAC_PI_2),
+        false,
+    );
 }
 
-fn cat_xp_drink_gameplay_with_pickup_orientation(pickup_rotation: glam::Quat) {
+#[test]
+fn cat_xp_drink_earned_before_timeout_reaches_player_and_boosts_next_round() {
+    cat_xp_drink_gameplay_with_pickup_orientation(glam::Quat::IDENTITY, true);
+}
+
+fn cat_xp_drink_gameplay_with_pickup_orientation(
+    pickup_rotation: glam::Quat,
+    end_during_praise: bool,
+) {
     let (mut scene, content) = load();
     let mut game = Game::new(&mut scene, &content, None).unwrap();
     game.start(&mut scene).unwrap();
@@ -316,6 +452,34 @@ fn cat_xp_drink_gameplay_with_pickup_orientation(pickup_rotation: glam::Quat) {
         .is_none());
     scene.update(4.);
     game.tick(&mut scene, input).unwrap();
+    let prompt_node = |scene: &SceneManager| {
+        let viewer = input.head.unwrap().w_axis.truncate();
+        let muzzle = scene.pet_mouth_position(cat, viewer).unwrap();
+        scene
+            .objects()
+            .iter()
+            .find(|(_, o)| {
+                o.transform.position.distance(muzzle) < 0.005
+                    && (o.transform.scale.x - 0.4).abs() < 0.005
+            })
+            .map(|(id, _)| *id)
+    };
+    let meows = |game: &Game| {
+        game.audio
+            .snapshot()
+            .events
+            .iter()
+            .filter(|e| e.clip == "cat_meow")
+            .count()
+    };
+    let pet_panel = prompt_node(&scene).expect("pet invitation starts at the visible muzzle");
+    assert_eq!(meows(&game), 1);
+    game.tick(&mut scene, input).unwrap();
+    assert_eq!(
+        meows(&game),
+        1,
+        "two adjacent frames must not repeat the sound"
+    );
     let origin = scene.objects()[&cat].transform.position;
     let yaw = scene.objects()[&cat].transform.rotation.y;
     let heading = Vec3::new(yaw.sin(), 0., yaw.cos());
@@ -341,6 +505,10 @@ fn cat_xp_drink_gameplay_with_pickup_orientation(pickup_rotation: glam::Quat) {
         false,
         "earning sends cat to fetch; no instant can"
     );
+    assert!(scene.pet_praise(cat).is_some());
+    if end_during_praise {
+        game.round.as_mut().unwrap().remaining = input.dt * 0.5;
+    }
     input.hands = [None; 2];
     let mut carried_on_approach = false;
     let mut delivered = false;
@@ -377,6 +545,13 @@ fn cat_xp_drink_gameplay_with_pickup_orientation(pickup_rotation: glam::Quat) {
         game.flying.is_empty(),
         "drink never spawns as cuttable fruit"
     );
+    let gift_panel = prompt_node(&scene).expect("gift offer in front at handover");
+    assert_ne!(pet_panel, gift_panel);
+    assert_eq!(
+        meows(&game),
+        1,
+        "fresh gift meow after the first has expired"
+    );
     let before_pickup = scene.objects()[&drink].transform.model();
     let pickup_center = before_pickup.transform_point3(Vec3::Y * 0.1);
     input.hands[1] = Some(Mat4::from_rotation_translation(
@@ -387,6 +562,10 @@ fn cat_xp_drink_gameplay_with_pickup_orientation(pickup_rotation: glam::Quat) {
     assert_eq!(
         game.state()["drinkingHands"],
         serde_json::json!([false, true])
+    );
+    assert!(
+        scene.objects()[&gift_panel].transform.position.y < -100.,
+        "taking the can clears its offer"
     );
     let held = scene.objects()[&drink].transform.model();
     assert!(
@@ -424,6 +603,27 @@ fn cat_xp_drink_gameplay_with_pickup_orientation(pickup_rotation: glam::Quat) {
         scene.pet_sprite(cat, pet_head, viewer),
         "cat remains pettable before the second 1.6 contact seconds complete"
     );
+    assert!(scene.pet_praise(cat).is_none());
+    let mut goodbye = None;
+    for _ in 0..18 {
+        scene.update(input.dt);
+        game.tick(&mut scene, input).unwrap();
+        if let Some(panel) = prompt_node(&scene) {
+            assert_ne!(panel, pet_panel);
+            assert_ne!(panel, gift_panel);
+            assert_eq!(meows(&game), 1);
+            assert!(goodbye.replace(panel).is_none());
+        }
+    }
+    assert!(
+        goodbye.is_some(),
+        "a fresh cuddle launches the thank-you and meow"
+    );
+    if end_during_praise {
+        assert!(scene.pet_cuddle_praise(cat).is_some());
+    } else {
+        assert!(scene.pet_praise(cat).is_some());
+    }
     input.hands[0] = None;
     let mouth = input
         .head
@@ -475,6 +675,12 @@ fn cat_xp_drink_gameplay_with_pickup_orientation(pickup_rotation: glam::Quat) {
     );
     assert!(scene.objects()[&drink].transform.position.y < -9999.);
     assert!((19.0..=20.0).contains(&game.score.cat_wild_remaining()));
+    if end_during_praise {
+        assert!(game.round.unwrap().finished());
+        assert_eq!(game.score.cat_wild_remaining(), 20.);
+        game.start(&mut scene).unwrap();
+        assert_eq!(game.score.cat_wild_remaining(), 20.);
+    }
     let before = game
         .score
         .chains
@@ -523,6 +729,78 @@ fn cat_xp_drink_gameplay_with_pickup_orientation(pickup_rotation: glam::Quat) {
     assert_eq!(
         game.state()["drinkingHands"],
         serde_json::json!([false, false])
+    );
+}
+
+#[test]
+fn pinky_postgame_cuddle_holds_while_petted_and_repeats_the_same_praise() {
+    let (mut scene, content) = load();
+    let mut game = Game::new(&mut scene, &content, None).unwrap();
+    game.start(&mut scene).unwrap();
+    game.cue_index = usize::MAX;
+    game.round.as_mut().unwrap().remaining = 0.55;
+    let cat = game.ref_id("stealthCat").unwrap();
+    assert!(scene.trigger_sprite(cat));
+    scene.update(7.);
+    let pose = scene.objects()[&cat].transform;
+    let heading = Vec3::new(pose.rotation.y.sin(), 0., pose.rotation.y.cos());
+    let pitch = 65_f32.to_radians();
+    let cheek = pose.position + (Vec3::Y * pitch.cos() - heading * pitch.sin()) * 0.55;
+    let mut input = frame();
+    input.dt = 0.05;
+    input.hands[0] = Some(Mat4::from_translation(cheek));
+    let mut calls = std::collections::BTreeMap::new();
+    let mut panel = None;
+    for tick in 0..405 {
+        if tick == 325 {
+            input.hands = [None; 2];
+        }
+        scene.update(input.dt);
+        game.tick(&mut scene, input).unwrap();
+        if tick < 325 {
+            assert!(
+                scene.objects()[&cat]
+                    .transform
+                    .position
+                    .distance(pose.position)
+                    < 0.001
+            );
+        }
+        for event in game
+            .audio
+            .snapshot()
+            .events
+            .iter()
+            .filter(|e| e.clip == "cat_meow")
+        {
+            if calls.insert(event.id, event.at).is_none() {
+                assert!(tick < 325 && scene.pet_cuddle_praise(cat).is_some());
+                let muzzle = Vec3::from(event.position.unwrap());
+                let word = *scene
+                    .objects()
+                    .iter()
+                    .find(|(_, obj)| {
+                        obj.transform.position.distance(muzzle) < 0.001
+                            && (obj.transform.scale.x - 0.4).abs() < 0.001
+                    })
+                    .expect("cuddle meow and lettering start together")
+                    .0;
+                assert_eq!(*panel.get_or_insert(word), word);
+            }
+        }
+        assert!(!game.state()["xpDrinkActive"].as_bool().unwrap());
+    }
+    let times: Vec<_> = calls.into_values().collect();
+    assert!((3..=6).contains(&times.len()));
+    let gaps: Vec<_> = times.windows(2).map(|t| t[1] - t[0]).collect();
+    assert!(gaps.iter().all(|dt| (3.0..=5.051).contains(dt)));
+    assert!(gaps.windows(2).any(|dt| (dt[1] - dt[0]).abs() > 0.05));
+    assert!(
+        scene.objects()[&cat]
+            .transform
+            .position
+            .distance(pose.position)
+            > 0.01
     );
 }
 

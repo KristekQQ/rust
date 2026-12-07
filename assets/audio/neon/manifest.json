@@ -198,6 +198,18 @@
       "sha256": "dc62d6c124d208b08526f221d32cb04118efed232843301c0601d1f05b787363"
     },
     {
+      "id": "cat_meow",
+      "label": "Jemné mňouknutí",
+      "file": "cat_meow.wav",
+      "durationSeconds": 0.52,
+      "spatial": true,
+      "loop": false,
+      "suggestedGain": 0.6,
+      "variantsGroup": "cat_meow",
+      "peakDbFS": -3.61,
+      "sha256": "9c529879fecf610d748019bd92969a1ccfc56ffefd4fc3f5280f4a3e3ddab002"
+    },
+    {
       "id": "neon_bar_intro",
       "label": "Neon: úvod",
       "file": "neon_bar_intro.wav",
