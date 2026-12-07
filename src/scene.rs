@@ -1074,7 +1074,7 @@ impl SceneManager {
             || extent.x <= 0.
             || extent.y <= 0.
             || mesh.indices.is_empty()
-            || mesh.indices.len() % 3 != 0
+            || !mesh.indices.len().is_multiple_of(3)
             || mesh
                 .indices
                 .iter()

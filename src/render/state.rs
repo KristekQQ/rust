@@ -147,7 +147,7 @@ impl State {
             || width > limit
             || height > limit
             || bytes != rgba.len() as u64 / 4
-            || rgba.len() % 4 != 0
+            || !rgba.len().is_multiple_of(4)
         {
             return false;
         }
