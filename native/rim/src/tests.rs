@@ -360,13 +360,23 @@ fn native_floor_reference_prefers_recenterable_floor_without_guessing_height() {
 #[test]
 fn native_recenter_resets_at_effective_display_time_and_retains_future_changes() {
     let mut changes = crate::xr::ReferenceChanges::default();
-    changes.schedule(200);
-    changes.schedule(100);
-    changes.schedule(100);
-    assert!(!changes.take_due(99));
-    assert!(changes.take_due(100));
-    assert!(!changes.take_due(101));
-    assert!(!changes.take_due(199));
-    assert!(changes.take_due(201));
-    assert!(!changes.take_due(202));
+    let first = glam::Mat4::from_translation(glam::Vec3::new(1., 2., 3.));
+    let second = glam::Mat4::from_rotation_y(0.7);
+    changes.schedule(201, None);
+    changes.schedule(200, Some(second));
+    changes.schedule(100, Some(first));
+    changes.schedule(100, Some(first));
+    assert_eq!(changes.take_due(99), None);
+    assert_eq!(changes.take_due(100), Some(Some(first)));
+    assert_eq!(changes.take_due(199), None);
+    assert_eq!(changes.take_due(200), Some(Some(second)));
+    assert_eq!(changes.take_due(201), Some(None));
+    assert_eq!(changes.take_due(202), None);
+
+    changes.schedule(100, Some(first));
+    changes.schedule(200, Some(second));
+    assert_eq!(changes.take_due(200), Some(Some(first * second)));
+    changes.schedule(100, None);
+    changes.schedule(200, Some(second));
+    assert_eq!(changes.take_due(200), Some(None));
 }

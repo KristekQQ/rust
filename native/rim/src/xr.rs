@@ -3,12 +3,58 @@ use crate::app::{pose, projection, App};
 use crate::measurement::{AppMetrics, FrameRecord, Recorder, Setup};
 use ash::vk::{self, Handle};
 use openxr as xr;
+mod room_markers;
 use std::error::Error;
 use webgpu_wasm::render::target::{RenderTarget, RenderView, Viewport};
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const STEREO: xr::ViewConfigurationType = xr::ViewConfigurationType::PRIMARY_STEREO;
 
 pub use webgpu_wasm::frame_input::FrameInput;
+#[derive(Clone, Copy, Default)]
+pub struct CalibrationInput {
+    pub button_down: bool,
+    pub tracked_right_grip: Option<glam::Mat4>,
+    pub right_trigger_active: bool,
+    pub floor_target: Option<[f32; 3]>,
+}
+
+impl CalibrationInput {
+    pub fn tracked_tip(self) -> Option<[f32; 3]> {
+        self.tracked_right_grip
+            .map(|grip| grip.transform_point3(glam::Vec3::new(0., 0., -0.08)))
+            .filter(|tip| tip.is_finite())
+            .map(|tip| tip.to_array())
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct ControllerGuide {
+    pub label: &'static [u8],
+    /// Target and grip origin expressed in the current OpenXR reference space.
+    pub target: glam::Vec3,
+    pub grip: Option<glam::Vec3>,
+    pub ready: bool,
+    pub index: usize,
+    pub total: usize,
+    pub radius: f32,
+}
+
+#[derive(Clone, Copy)]
+pub struct FloorGuide {
+    pub index: usize,
+    pub total: usize,
+    pub plan: Option<[[f32; 3]; 4]>,
+    pub retry: Option<&'static [u8]>,
+}
+
+#[derive(Clone, Copy)]
+pub enum CalibrationNotice {
+    AlignFloor,
+    FloorReady,
+    HandReady,
+    RoomUnavailable,
+}
+
 pub trait HostApp {
     fn measurement_setup(&self) -> Option<Setup> {
         None
@@ -25,6 +71,38 @@ pub trait HostApp {
     fn reset_tracking(&mut self);
     fn reset_frame_clock(&mut self);
     fn toggle_info(&mut self) -> std::result::Result<(), String>;
+    fn controller_guide(&self) -> Option<ControllerGuide> {
+        None
+    }
+    fn floor_guide(&self) -> Option<FloorGuide> {
+        None
+    }
+    fn calibration_notice(&self) -> Option<CalibrationNotice> {
+        None
+    }
+    fn wants_room_view(&self) -> bool {
+        false
+    }
+    fn room_points(&self) -> &[[f32; 3]] {
+        &[]
+    }
+    fn room_check_mode(&self) -> bool {
+        false
+    }
+    fn room_view_failed(&mut self) {}
+    fn uses_calibration_controls(&self) -> bool {
+        false
+    }
+    fn reference_space_changed(&mut self, _previous_from_current: Option<glam::Mat4>) {
+        self.reset_tracking();
+    }
+    fn tick_xr_input(
+        &mut self,
+        input: FrameInput,
+        _calibration: CalibrationInput,
+    ) -> std::result::Result<(), String> {
+        self.tick_input(input)
+    }
     fn reference(&self) -> glam::Mat4;
     fn tick_input(&mut self, input: FrameInput) -> std::result::Result<(), String>;
     fn render(
@@ -129,19 +207,54 @@ pub(crate) fn floor_reference(
 }
 
 #[derive(Default)]
-pub(crate) struct ReferenceChanges(std::collections::BTreeSet<i64>);
+pub(crate) struct ReferenceChanges(std::collections::BTreeMap<i64, Option<glam::Mat4>>);
 impl ReferenceChanges {
-    pub(crate) fn schedule(&mut self, time: i64) {
-        self.0.insert(time);
+    pub(crate) fn schedule(&mut self, time: i64, previous_from_new: Option<glam::Mat4>) {
+        self.0
+            .entry(time)
+            .and_modify(|existing| {
+                if *existing != previous_from_new {
+                    *existing = None;
+                }
+            })
+            .or_insert(previous_from_new);
     }
-    pub(crate) fn take_due(&mut self, time: i64) -> bool {
-        let mut due = false;
-        while self.0.first().is_some_and(|change| *change <= time) {
-            self.0.pop_first();
-            due = true;
+
+    /// The outer option indicates a change is due. The inner one holds the
+    /// transform across all due changes when each reported pose is valid.
+    pub(crate) fn take_due(&mut self, time: i64) -> Option<Option<glam::Mat4>> {
+        let mut due = None;
+        while self
+            .0
+            .first_key_value()
+            .is_some_and(|(change, _)| *change <= time)
+        {
+            let (_, previous_from_new) = self.0.pop_first().expect("scheduled change");
+            let previous_from_current = due.unwrap_or(Some(glam::Mat4::IDENTITY));
+            due = Some(
+                previous_from_current
+                    .zip(previous_from_new)
+                    .map(|(a, b)| a * b),
+            );
         }
         due
     }
+}
+
+fn reference_change_pose(event: xr::ReferenceSpaceChangePending<'_>) -> Option<glam::Mat4> {
+    if !event.pose_valid() {
+        return None;
+    }
+    let p = event.pose_in_previous_space();
+    let rotation = glam::Quat::from_xyzw(
+        p.orientation.x,
+        p.orientation.y,
+        p.orientation.z,
+        p.orientation.w,
+    );
+    let translation = glam::Vec3::new(p.position.x, p.position.y, p.position.z);
+    (rotation.is_finite() && rotation.is_normalized() && translation.is_finite())
+        .then(|| glam::Mat4::from_rotation_translation(rotation, translation))
 }
 
 unsafe fn graphics(
@@ -286,12 +399,17 @@ struct Controls {
     haptic: xr::Action<xr::Haptic>,
     dash: xr::Action<bool>,
     info_toggle: xr::Action<bool>,
+    calibration_button: Option<xr::Action<bool>>,
     paths: [xr::Path; 2],
     grips: [xr::Space; 2],
     rays: [xr::Space; 2],
 }
 impl Controls {
-    fn new(instance: &xr::Instance, session: &xr::Session<xr::Vulkan>) -> Result<Self> {
+    fn new(
+        instance: &xr::Instance,
+        session: &xr::Session<xr::Vulkan>,
+        enable_calibration: bool,
+    ) -> Result<Self> {
         let paths = [
             instance.string_to_path("/user/hand/left")?,
             instance.string_to_path("/user/hand/right")?,
@@ -314,8 +432,17 @@ impl Controls {
             &info_toggle,
             instance.string_to_path("/user/hand/left/input/y/click")?,
         ));
+        let calibration_button = if enable_calibration {
+            Some(set.create_action::<bool>(
+                "camera_calibration",
+                "Hold B to calibrate camera",
+                &[],
+            )?)
+        } else {
+            None
+        };
         bindings.push(xr::Binding::new(
-            &info_toggle,
+            calibration_button.as_ref().unwrap_or(&info_toggle),
             instance.string_to_path("/user/hand/right/input/b/click")?,
         ));
         for hand in ["left", "right"] {
@@ -360,19 +487,28 @@ impl Controls {
             haptic,
             dash,
             info_toggle,
+            calibration_button,
             paths,
             grips,
             rays,
         })
     }
     fn locate(space: &xr::Space, world: &xr::Space, time: xr::Time) -> Result<Option<glam::Mat4>> {
+        Ok(Self::locate_with_flags(space, world, time)?.0)
+    }
+    fn locate_with_flags(
+        space: &xr::Space,
+        world: &xr::Space,
+        time: xr::Time,
+    ) -> Result<(Option<glam::Mat4>, xr::SpaceLocationFlags)> {
         let loc = space.locate(world, time)?;
-        Ok(loc
-            .location_flags
+        let flags = loc.location_flags;
+        let matrix = flags
             .contains(
                 xr::SpaceLocationFlags::POSITION_VALID | xr::SpaceLocationFlags::ORIENTATION_VALID,
             )
-            .then(|| pose(loc.pose)))
+            .then(|| pose(loc.pose));
+        Ok((matrix, flags))
     }
 }
 
@@ -388,6 +524,29 @@ pub fn run(
             Ok(Box::new(App::new(device, queue, format, read)?) as Box<dyn HostApp>)
         },
     )
+}
+
+fn submit_room(
+    stream: &mut xr::FrameStream<xr::Vulkan>,
+    time: xr::Time,
+    layer: &xr::PassthroughLayer,
+    overlay: Option<&xr::CompositionLayerProjection<'_, xr::Vulkan>>,
+) -> xr::Result<()> {
+    let raw = xr::sys::CompositionLayerPassthroughFB {
+        ty: xr::sys::CompositionLayerPassthroughFB::TYPE,
+        next: std::ptr::null(),
+        flags: xr::CompositionLayerFlags::EMPTY,
+        space: xr::sys::Space::NULL,
+        layer_handle: *layer.inner(),
+    };
+    // All OpenXR composition layers start with CompositionLayerBaseHeader.
+    // The full typed structure and layer handle live until xrEndFrame returns.
+    let base =
+        unsafe { &*std::ptr::from_ref(&raw).cast::<xr::CompositionLayerBase<'_, xr::Vulkan>>() };
+    match overlay {
+        Some(overlay) => stream.end(time, xr::EnvironmentBlendMode::OPAQUE, &[base, overlay]),
+        None => stream.end(time, xr::EnvironmentBlendMode::OPAQUE, &[base]),
+    }
 }
 
 pub fn run_with(
@@ -411,6 +570,7 @@ pub fn run_with(
     let mut extensions = xr::ExtensionSet::default();
     extensions.khr_vulkan_enable2 = true;
     extensions.fb_display_refresh_rate = available.fb_display_refresh_rate;
+    extensions.fb_passthrough = available.fb_passthrough;
     extensions.ext_local_floor = available.ext_local_floor;
     #[cfg(target_os = "android")]
     {
@@ -443,7 +603,6 @@ pub fn run_with(
             },
         )?
     };
-    let controls = Controls::new(&instance, &session)?;
     let head = session.create_reference_space(xr::ReferenceSpaceType::VIEW, xr::Posef::IDENTITY)?;
     let views = instance.enumerate_view_configuration_views(system, STEREO)?;
     if views.len() != 2 {
@@ -544,6 +703,19 @@ pub fn run_with(
         wgpu::TextureFormat::Depth32Float,
     );
     let mut app = create(device.clone(), queue.clone(), format, read)?;
+    let controls = Controls::new(&instance, &session, app.uses_calibration_controls())?;
+    let room_view_supported = if extensions.fb_passthrough && app.uses_calibration_controls() {
+        let max_layers = instance
+            .system_properties(system)?
+            .graphics_properties
+            .max_layer_count;
+        if max_layers < 2 {
+            log::warn!("Calibration needs two OpenXR layers; runtime supports {max_layers}");
+        }
+        max_layers >= 2
+    } else {
+        false
+    };
     let mut recorder = app
         .measurement_setup()
         .and_then(|setup| match Recorder::new(setup) {
@@ -610,6 +782,16 @@ pub fn run_with(
     let mut running = false;
     let mut focused = false;
     let mut last = None;
+    // Tuple fields drop in declaration order: release the layer before its owner.
+    let mut room_view: Option<(xr::PassthroughLayer, xr::Passthrough)> = None;
+    let mut room_markers = None;
+    let mut room_view_failed = false;
+    if app.uses_calibration_controls() {
+        log::info!(
+            "Calibration room view: XR_FB_passthrough={}",
+            extensions.fb_passthrough
+        );
+    }
     let mut reference_changes = ReferenceChanges::default();
     loop {
         if !alive() {
@@ -653,6 +835,7 @@ pub fn run_with(
                         }
                     }
                     xr::SessionState::STOPPING => {
+                        room_view = None;
                         session.end()?;
                         running = false;
                         focused = false;
@@ -669,11 +852,12 @@ pub fn run_with(
                     }
                 },
                 xr::Event::ReferenceSpaceChangePending(event) => {
-                    if app.recenterable_floor()
+                    if (app.recenterable_floor() || controls.calibration_button.is_some())
                         && event.session() == session.as_raw()
                         && event.reference_space_type() == world_type
                     {
-                        reference_changes.schedule(event.change_time().as_nanos());
+                        reference_changes
+                            .schedule(event.change_time().as_nanos(), reference_change_pose(event));
                         log::info!(
                             "OpenXR recenter pending: {:?} at {}",
                             world_type,
@@ -724,13 +908,18 @@ pub fn run_with(
                 stage_started: now,
             }
         });
-        if reference_changes.take_due(frame.predicted_display_time.as_nanos()) {
+        if let Some(previous_from_current) =
+            reference_changes.take_due(frame.predicted_display_time.as_nanos())
+        {
             // Runtime applies the new origin at changeTime; do not bridge a blade
             // sweep across coordinate systems on either the XR or worker owner.
-            app.reset_tracking();
+            app.reference_space_changed(previous_from_current);
             app.reset_frame_clock();
             last = None;
-            log::info!("OpenXR recenter applied; tracking history reset");
+            log::info!(
+                "OpenXR recenter applied; pose_valid={}",
+                previous_from_current.is_some()
+            );
         }
         let work_started = std::time::Instant::now();
         stream.begin()?;
@@ -750,11 +939,27 @@ pub fn run_with(
             if let Some(m) = &mut measured {
                 m.mark(1);
             }
-            stream.end(
-                frame.predicted_display_time,
-                xr::EnvironmentBlendMode::OPAQUE,
-                &[],
-            )?;
+            if let Some((layer, _)) = room_view
+                .as_ref()
+                .filter(|_| frame.should_render && focused && app.wants_room_view())
+            {
+                if let Err(error) =
+                    submit_room(&mut stream, frame.predicted_display_time, layer, None)
+                {
+                    log::warn!("Calibration room view submission failed: {error}");
+                    room_view = None;
+                    room_view_failed = true;
+                    if app.controller_guide().is_none() {
+                        app.room_view_failed();
+                    }
+                }
+            } else {
+                stream.end(
+                    frame.predicted_display_time,
+                    xr::EnvironmentBlendMode::OPAQUE,
+                    &[],
+                )?;
+            }
             if let Some(mut m) = measured {
                 m.mark(8);
                 m.finish(
@@ -775,6 +980,11 @@ pub fn run_with(
         let mut aim = false;
         let mut left_trigger = false;
         let mut dash = false;
+        let mut calibration = CalibrationInput::default();
+        let room_input = focused && app.wants_room_view();
+        let tracked_flags =
+            xr::SpaceLocationFlags::POSITION_TRACKED | xr::SpaceLocationFlags::ORIENTATION_TRACKED;
+        let mut tracked_right_aim = None;
         if focused {
             session.sync_actions(&[(&controls.set).into()])?;
             let toggle = controls.info_toggle.state(&session, xr::Path::NULL)?;
@@ -782,14 +992,29 @@ pub fn run_with(
                 app.toggle_info()?;
             }
 
+            if let Some(button) = &controls.calibration_button {
+                let state = button.state(&session, xr::Path::NULL)?;
+                calibration.button_down = state.is_active && state.current_state;
+            }
             for (i, hand) in hands.iter_mut().enumerate() {
                 if controls.grip.is_active(&session, controls.paths[i])? {
-                    *hand = Controls::locate(&controls.grips[i], &world, time)?;
+                    let (matrix, flags) =
+                        Controls::locate_with_flags(&controls.grips[i], &world, time)?;
+                    *hand = matrix;
+                    if i == 1 && room_input && flags.contains(tracked_flags) {
+                        calibration.tracked_right_grip = matrix;
+                    }
                 }
             }
             for (i, ray) in rays.iter_mut().enumerate() {
                 if controls.aim.is_active(&session, controls.paths[i])? {
-                    *ray = Controls::locate(&controls.rays[i], &world, time)?;
+                    let (matrix, flags) =
+                        Controls::locate_with_flags(&controls.rays[i], &world, time)?;
+                    *ray = matrix;
+                    if i == 1 && room_input && flags.contains(tracked_flags) {
+                        tracked_right_aim = matrix;
+                        calibration.floor_target = matrix.and_then(room_markers::floor_target);
+                    }
                 }
             }
             let left = controls.stick.state(&session, controls.paths[0])?;
@@ -802,6 +1027,7 @@ pub fn run_with(
                 axes[2] = right.current_state.x;
             }
             let r = controls.trigger.state(&session, controls.paths[1])?;
+            calibration.right_trigger_active = r.is_active;
             let l = controls.trigger.state(&session, controls.paths[0])?;
             left_trigger = l.is_active && l.current_state > 0.5;
             let a = controls.dash.state(&session, xr::Path::NULL)?;
@@ -812,15 +1038,18 @@ pub fn run_with(
             m.mark(1);
         }
         let update_scope = profiler::cpu_scope("xr.update");
-        app.tick_input(FrameInput {
-            dt: if focused { dt } else { 0. },
-            head: h,
-            hands,
-            rays,
-            axes,
-            triggers: [left_trigger, aim],
-            primary: dash,
-        })?;
+        app.tick_xr_input(
+            FrameInput {
+                dt: if focused { dt } else { 0. },
+                head: h,
+                hands,
+                rays,
+                axes,
+                triggers: [left_trigger, aim],
+                primary: dash,
+            },
+            calibration,
+        )?;
         drop(update_scope);
         if let Some(m) = &mut measured {
             m.mark(2);
@@ -843,6 +1072,45 @@ pub fn run_with(
         if let Some(m) = &mut measured {
             m.mark(3);
         }
+        let guide = if focused {
+            app.controller_guide()
+        } else {
+            None
+        };
+        let floor_guide = if focused { app.floor_guide() } else { None };
+        if focused && app.wants_room_view() {
+            if room_view.is_none() && room_view_supported && !room_view_failed {
+                let running = xr::PassthroughFlagsFB::IS_RUNNING_AT_CREATION;
+                match session.create_passthrough(running).and_then(|owner| {
+                    let layer = session.create_passthrough_layer(
+                        &owner,
+                        running,
+                        xr::PassthroughLayerPurposeFB::RECONSTRUCTION,
+                    )?;
+                    Ok((layer, owner))
+                }) {
+                    Ok(pair) => {
+                        room_view = Some(pair);
+                        log::info!("Calibration room view started");
+                    }
+                    Err(error) => log::warn!("Calibration room view unavailable: {error}"),
+                }
+            }
+            if room_view.is_none() {
+                room_view_failed = true;
+                if guide.is_none() {
+                    app.room_view_failed();
+                }
+            }
+        } else {
+            room_view = None;
+            room_view_failed = false;
+        }
+        let notice = if focused {
+            app.calibration_notice()
+        } else {
+            None
+        };
         let acquire_scope = profiler::cpu_scope("xr.acquireWait");
         let index = swapchain.acquire_image()? as usize;
         swapchain.wait_image(xr::Duration::INFINITE)?;
@@ -850,46 +1118,108 @@ pub fn run_with(
         if let Some(m) = &mut measured {
             m.mark(4);
         }
-        for (eye, v) in views.iter().enumerate() {
-            let world_pose = app.reference() * pose(v.pose);
-            let view = RenderView {
-                view_projection: projection(v.fov, 0.08, 350.) * world_pose.inverse(),
-                camera_position: world_pose.w_axis.truncate(),
-            };
-            let _eye_scope = profiler::cpu_scope(if eye == 0 {
-                "xr.leftEncodeSubmit"
+        let mut encoder = device.create_command_encoder(&Default::default());
+        if room_view.is_some() {
+            let markers =
+                room_markers.get_or_insert_with(|| room_markers::RoomMarkers::new(&device, format));
+            let check = app.room_check_mode();
+            let head = h.unwrap_or_else(|| pose(views[0].pose));
+            if let Some(guide) = guide {
+                markers.prepare_controller(guide, head);
             } else {
-                "xr.rightEncodeSubmit"
-            });
-            app.render(
-                view,
-                &RenderTarget {
-                    color: &eye_views[index][eye],
-                    material_mask: false,
-                    auxiliary: None,
-                    depth: &depth,
-                    color_format: format,
-                    depth_format: wgpu::TextureFormat::Depth32Float,
-                    width,
-                    height,
-                    viewport: Viewport::full(width, height),
-                    color_load: wgpu::LoadOp::Load,
-                    depth_load: wgpu::LoadOp::Clear(1.),
-                    // This host submits color only. The next eye/frame clears
-                    // this depth attachment; no compositor depth layer uses it.
-                    depth_store: wgpu::StoreOp::Discard,
-                },
-                eye as u32 + 1,
-            )?;
-            if let Some(m) = &mut measured {
-                m.mark(5 + eye);
+                markers.prepare(
+                    app.room_points(),
+                    head.w_axis.truncate(),
+                    tracked_right_aim.filter(|_| !check),
+                    calibration.floor_target.filter(|_| !check),
+                    calibration.tracked_tip().filter(|_| check),
+                );
+                if let Some(floor) = floor_guide {
+                    markers.prepare_floor_panel(
+                        floor,
+                        head,
+                        tracked_right_aim.is_some(),
+                        calibration.floor_target.is_some(),
+                    );
+                } else if let Some(notice) = notice {
+                    markers.prepare_notice(notice, head);
+                }
+            }
+            for (eye, view) in views.iter().enumerate() {
+                markers.encode(
+                    &queue,
+                    &mut encoder,
+                    eye,
+                    &eye_views[index][eye],
+                    projection(view.fov, 0.03, 30.) * pose(view.pose).inverse(),
+                    true,
+                );
+                if let Some(m) = &mut measured {
+                    m.mark(5 + eye);
+                }
+            }
+        } else {
+            for (eye, v) in views.iter().enumerate() {
+                let world_pose = app.reference() * pose(v.pose);
+                let view = RenderView {
+                    view_projection: projection(v.fov, 0.08, 350.) * world_pose.inverse(),
+                    camera_position: world_pose.w_axis.truncate(),
+                };
+                let _eye_scope = profiler::cpu_scope(if eye == 0 {
+                    "xr.leftEncodeSubmit"
+                } else {
+                    "xr.rightEncodeSubmit"
+                });
+                app.render(
+                    view,
+                    &RenderTarget {
+                        color: &eye_views[index][eye],
+                        material_mask: false,
+                        auxiliary: None,
+                        depth: &depth,
+                        color_format: format,
+                        depth_format: wgpu::TextureFormat::Depth32Float,
+                        width,
+                        height,
+                        viewport: Viewport::full(width, height),
+                        color_load: wgpu::LoadOp::Load,
+                        depth_load: wgpu::LoadOp::Clear(1.),
+                        // This host submits color only. The next eye/frame clears
+                        // this depth attachment; no compositor depth layer uses it.
+                        depth_store: wgpu::StoreOp::Discard,
+                    },
+                    eye as u32 + 1,
+                )?;
+                if let Some(m) = &mut measured {
+                    m.mark(5 + eye);
+                }
+            }
+        }
+        if room_view.is_none() && (guide.is_some() || notice.is_some()) {
+            let markers =
+                room_markers.get_or_insert_with(|| room_markers::RoomMarkers::new(&device, format));
+            let head = h.unwrap_or_else(|| pose(views[0].pose));
+            markers.clear();
+            if let Some(guide) = guide {
+                markers.prepare_controller(guide, head);
+            } else if let Some(notice) = notice {
+                markers.prepare_notice(notice, head);
+            }
+            for (eye, view) in views.iter().enumerate() {
+                markers.encode(
+                    &queue,
+                    &mut encoder,
+                    eye,
+                    &eye_views[index][eye],
+                    projection(view.fov, 0.03, 30.) * pose(view.pose).inverse(),
+                    false,
+                );
             }
         }
         // Submit both layers in COLOR_ATTACHMENT_OPTIMAL on the session's queue.
         // OpenXR synchronizes the submitted work; CPU completion is not required
         // before release/end_frame. Queue and XR calls remain on this one thread.
         // DrainGpu still waits before any imported image/session teardown.
-        let mut encoder = device.create_command_encoder(&Default::default());
         encoder.transition_resources(
             std::iter::empty(),
             std::iter::once(wgpu::TextureTransition {
@@ -927,13 +1257,23 @@ pub fn run_with(
             m.mark(7);
         }
         let end_started = cfg!(feature = "frame-profiling").then(std::time::Instant::now);
-        stream.end(
-            time,
-            xr::EnvironmentBlendMode::OPAQUE,
-            &[&xr::CompositionLayerProjection::new()
-                .space(&world)
-                .views(&projection_views)],
-        )?;
+        let projection = xr::CompositionLayerProjection::new()
+            .space(&world)
+            .views(&projection_views);
+        if let Some((layer, _)) = &room_view {
+            let overlay =
+                projection.layer_flags(xr::CompositionLayerFlags::BLEND_TEXTURE_SOURCE_ALPHA);
+            if let Err(error) = submit_room(&mut stream, time, layer, Some(&overlay)) {
+                log::warn!("Calibration room view submission failed: {error}");
+                room_view = None;
+                room_view_failed = true;
+                if guide.is_none() {
+                    app.room_view_failed();
+                }
+            }
+        } else {
+            stream.end(time, xr::EnvironmentBlendMode::OPAQUE, &[&projection])?;
+        }
         let end_frame_ms = end_started.map_or(0., |t| t.elapsed().as_secs_f64() * 1000.);
         if let Some(m) = &mut measured {
             m.mark(8);

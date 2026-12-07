@@ -25,6 +25,8 @@ pub struct State {
     renderer: SceneRenderer,
     output: CanvasOutput,
     postprocess: PostProcessor,
+    person_layer: Option<super::person_layer::PersonLayer>,
+    person_params: [f32; 4],
     xr_depth_resolve: Option<super::depth_resolve::DepthResolve>,
     xr_present: Option<super::xr_present::XrPresent>,
     xr_gl_present: Option<super::xr_gl_output::GlXrOutput>,
@@ -35,6 +37,7 @@ pub struct State {
     pub aspect: f32,
     view: RenderView,
     model_camera: Option<(u32, usize)>,
+    fixed_camera: Option<RenderView>,
     debug_enabled: bool,
     debug_hud: Option<super::hud::DebugHud>,
     frame_dt: f32,
@@ -92,6 +95,8 @@ impl State {
             renderer,
             output,
             postprocess,
+            person_layer: None,
+            person_params: [0.; 4],
             xr_depth_resolve: None,
             xr_present: None,
             xr_gl_present: None,
@@ -106,6 +111,7 @@ impl State {
             backend,
             aspect,
             model_camera: None,
+            fixed_camera: None,
             debug_enabled: false,
             debug_hud: None,
             frame_dt: 0.0,
@@ -131,6 +137,41 @@ impl State {
                 camera_position: Vec3::ZERO,
             },
         })
+    }
+    pub fn set_person_frame(&mut self, width: u32, height: u32, rgba: &[u8]) -> bool {
+        let device = &self.renderer.device;
+        let limit = device.limits().max_texture_dimension_2d;
+        let bytes = (width as u64) * (height as u64);
+        if width == 0
+            || height == 0
+            || width > limit
+            || height > limit
+            || bytes != rgba.len() as u64 / 4
+            || rgba.len() % 4 != 0
+        {
+            return false;
+        }
+        self.person_layer
+            .get_or_insert_with(|| super::person_layer::PersonLayer::new(device))
+            .upload(device, &self.renderer.queue, width, height, rgba);
+        true
+    }
+    pub fn set_person_layer(
+        &mut self,
+        depth: f32,
+        opacity: f32,
+        slope_x: f32,
+        slope_y: f32,
+    ) -> bool {
+        if !(0.0..=1.0).contains(&depth)
+            || !(0.0..=1.0).contains(&opacity)
+            || !slope_x.is_finite()
+            || !slope_y.is_finite()
+        {
+            return false;
+        }
+        self.person_params = [depth, opacity, slope_x, slope_y];
+        true
     }
     pub fn resize(&mut self, width: u32, height: u32) {
         self.output.resize(&self.renderer.device, width, height);
@@ -335,13 +376,16 @@ impl State {
         if let Some(display) = &mut self.combo_display {
             display.advance(&mut self.renderer.scene, dt);
         }
-        self.renderer.scene.set_billboard_camera(Some(camera_pos));
+        let viewer_pos = self
+            .fixed_camera
+            .map_or(camera_pos, |view| view.camera_position);
+        self.renderer.scene.set_billboard_camera(Some(viewer_pos));
         self.renderer.advance_scene_with_elapsed(elapsed, dt);
         self.refresh_info_panels(elapsed);
-        self.view = RenderView {
+        self.view = self.fixed_camera.unwrap_or(RenderView {
             view_projection: camera_matrix,
             camera_position: camera_pos,
-        };
+        });
         if let Some((id, node)) = self.model_camera {
             if let Some(view) = self.imported_camera_view(id, node) {
                 self.view = view;
@@ -350,7 +394,44 @@ impl State {
             }
         }
     }
+    pub fn set_fixed_camera(
+        &mut self,
+        eye: Vec3,
+        forward: Vec3,
+        up: Vec3,
+        yfov: f32,
+        aspect: f32,
+    ) -> bool {
+        if !eye.is_finite()
+            || !(0.0..std::f32::consts::PI).contains(&yfov)
+            || yfov == 0.0
+            || !aspect.is_finite()
+            || aspect <= 0.0
+        {
+            return false;
+        }
+        let Some(direction) = forward.try_normalize() else {
+            return false;
+        };
+        let Some(right) = direction.cross(up).try_normalize() else {
+            return false;
+        };
+        let matrix = glam::camera::rh::proj::directx::perspective_infinite(yfov, aspect, 0.01)
+            * glam::camera::rh::view::look_to_mat4(eye, direction, right.cross(direction));
+        if !matrix.is_finite() {
+            return false;
+        }
+        let view = RenderView {
+            view_projection: matrix,
+            camera_position: eye,
+        };
+        self.model_camera = None;
+        self.fixed_camera = Some(view);
+        self.view = view;
+        true
+    }
     pub fn clear_model_camera(&mut self) {
+        self.fixed_camera = None;
         self.model_camera = None;
     }
     pub fn screen_to_plane(&self, u: f32, v: f32, height: f32) -> Option<Vec3> {
@@ -378,6 +459,7 @@ impl State {
         if self.imported_camera_view(id, node).is_none() {
             return false;
         }
+        self.fixed_camera = None;
         self.model_camera = Some((id, node));
         true
     }
@@ -1078,7 +1160,11 @@ impl State {
         } else {
             0
         };
-        let mut commands = Vec::with_capacity(3);
+        let draw_person = frame.is_some()
+            && !self.xr_rendering
+            && self.person_params[1] > 0.0
+            && self.person_layer.is_some();
+        let mut commands = Vec::with_capacity(if draw_person { 4 } else { 3 });
         let mut postprocessed = false;
         if self
             .postprocess
@@ -1095,6 +1181,9 @@ impl State {
             }
             let mut scene_target = self.postprocess.target();
             scene_target.color_load = wgpu::LoadOp::Clear(self.background);
+            if draw_person {
+                scene_target.depth_store = wgpu::StoreOp::Store;
+            }
             commands.push(
                 self.renderer
                     .render_view_slot(self.view, &scene_target, main_view_slot)
@@ -1153,6 +1242,28 @@ impl State {
                     .render_view_slot(self.view, &target, main_view_slot)
                     .map_err(|e| JsValue::from_str(&e))?,
             );
+        }
+        if draw_person {
+            // Postprocessing presents color from its own scene target. Keep testing
+            // against that scene's depth instead of the untouched canvas depth.
+            let (depth, depth_format) = if postprocessed {
+                let scene = self.postprocess.target();
+                (scene.depth, scene.depth_format)
+            } else {
+                (target.depth, target.depth_format)
+            };
+            let person_target = super::target::RenderTarget {
+                depth,
+                depth_format,
+                ..target
+            };
+            commands.push(self.person_layer.as_mut().unwrap().encode(
+                &self.renderer.device,
+                &self.renderer.queue,
+                &person_target,
+                self.person_params,
+            ));
+            self.renderer.draw_calls += 1;
         }
         // Flush before depth resolve, HUD, presentation or preparing another eye:
         // those steps may read these attachments or overwrite shared uniforms.

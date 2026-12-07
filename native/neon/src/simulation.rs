@@ -1,5 +1,9 @@
 //! Single owner of gameplay/physics/cuts; XR never takes its scene lock or waits.
-use crate::{game::Game, scene_observer::SceneObserver};
+use crate::{
+    floor_footprint::{FloorCorners, FloorFootprint},
+    game::Game,
+    scene_observer::SceneObserver,
+};
 use kristek_rim_native::xr::FrameInput;
 use serde_json::Value;
 use std::{
@@ -23,7 +27,13 @@ struct Sample {
     session: bool,
     sampled: Instant,
 }
+#[derive(Clone, Copy)]
+enum FloorChange {
+    Show(FloorCorners),
+    Hide,
+}
 struct Input {
+    floor_change: Option<FloorChange>,
     samples: Vec<Sample>,
     sequence: u64,
     retired: Vec<RenderRetirement>,
@@ -59,6 +69,7 @@ pub struct Simulation {
     haptics: Arc<[AtomicU32; 2]>,
     thread: Option<JoinHandle<()>>,
     pending: Option<Input>,
+    floor_change: Option<FloorChange>,
     reset: bool,
     session: bool,
     pub sequence: u64,
@@ -142,6 +153,7 @@ impl Simulation {
                     sampled: start,
                     execution_thread: std::thread::current().id(),
                 });
+                let mut floor_footprint = FloorFootprint::default();
                 while let Ok(input) = inputs.recv() {
                     // Old render maps are deallocated by the simulation owner, not XR.
                     let retirement = measure.then(Instant::now);
@@ -152,6 +164,15 @@ impl Simulation {
                     let retirement_ms =
                         retirement.map_or(0., |t| t.elapsed().as_secs_f64() * 1000.);
                     let start = Instant::now();
+                    if let Some(change) = input.floor_change {
+                        let corners = match change {
+                            FloorChange::Show(corners) => Some(corners),
+                            FloorChange::Hide => None,
+                        };
+                        if let Err(error) = floor_footprint.set(&mut scene, corners) {
+                            log::warn!("Cannot update calibrated floor outline: {error}");
+                        }
+                    }
                     let sampled = input.samples.last().expect("nonempty input batch").sampled;
                     let mut measurement = WorkerMetrics {
                         samples: input.samples.len() as u32,
@@ -233,6 +254,7 @@ impl Simulation {
             haptics,
             thread: Some(thread),
             pending: None,
+            floor_change: None,
             reset: false,
             session: false,
             sequence: 0,
@@ -243,6 +265,9 @@ impl Simulation {
     }
     pub fn retire(&mut self, retired: RenderRetirement) {
         self.retired.push(retired);
+    }
+    pub(crate) fn set_floor_footprint(&mut self, corners: Option<FloorCorners>) {
+        self.floor_change = Some(corners.map_or(FloorChange::Hide, FloorChange::Show));
     }
     pub fn reset_tracking(&mut self) {
         self.reset = true;
@@ -300,13 +325,16 @@ impl Simulation {
             session: std::mem::take(&mut self.session),
             sampled: Instant::now(),
         };
+        let floor_change = self.floor_change.take();
         if let Some(input) = &mut self.pending {
+            input.floor_change = floor_change.or(input.floor_change);
             input.samples.push(sample);
             input.sequence = self.sequence;
             input.retired.append(&mut self.retired);
             self.batched += 1;
         } else {
             self.pending = Some(Input {
+                floor_change,
                 samples: vec![sample],
                 sequence: self.sequence,
                 retired: std::mem::take(&mut self.retired),

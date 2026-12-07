@@ -1,0 +1,6 @@
+/.venv/
+/__pycache__/
+/package/
+/*.tgz
+/room-reference.jpg
+/capture-route.*

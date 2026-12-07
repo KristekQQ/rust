@@ -71,7 +71,12 @@ fn main() {
         &mut alive,
         &mut |device, queue, format, read| {
             let mut app = crate::app::App::new(device, queue, format, read, score_path.clone())?
-                .with_reference_mode(settings.reference_mode);
+                .with_reference_mode(settings.reference_mode)
+                .with_floor_storage(
+                    ndk_glue::native_activity()
+                        .internal_data_path()
+                        .join("neon-camera-floor-v1.json"),
+                );
             let proxy: crate::app::SwordGlowProxy =
                 serde_json::from_slice(&read("sword-glow.json")?)
                     .map_err(|e| format!("Invalid sword-glow.json: {e}"))?;

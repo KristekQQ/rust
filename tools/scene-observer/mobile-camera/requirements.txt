@@ -1,0 +1,4 @@
+aiortc==1.17.2
+av==19.0.2
+Pillow==13.0.0
+websockets==17.4

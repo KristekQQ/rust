@@ -1,0 +1,36 @@
+<!doctype html><html lang="cs"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Kalibrace kamery</title>
+<style>
+*{box-sizing:border-box}body{background:#12151a;color:#ecf0f3;font:16px/1.45 system-ui;margin:1.5rem auto;padding:0 1rem;max-width:950px}button,input,a{font:inherit}button,input{padding:.35rem .6rem}a{color:#8edcfe}#preview{position:relative;width:fit-content;max-width:100%;background:#08090b}img{display:block;max-width:100%;max-height:58vh;cursor:crosshair}i{position:absolute;transform:translate(-50%,-50%);border:2px solid white;color:white;text-shadow:0 0 3px black;background:#175b85;border-radius:50%;width:1.6rem;height:1.6rem;text-align:center;pointer-events:none;font-style:normal}output{display:block;margin:.7rem 0}button:disabled{opacity:.55}
+
+#controller img[hidden]{display:none}#controller img{max-height:85vh;width:auto}#controller{margin:1rem 0}#controller summary{cursor:pointer;font-weight:600}
+#spatial {margin:1rem 0}#spatial summary {cursor:pointer;font-weight:600}
+#spatial canvas {display:block;max-height:70vh;max-width:100%;width:auto;cursor:crosshair;margin:.5rem 0}
+#spatial canvas[hidden]{display:none}#spatial-height{width:5rem}
+</style><main><h1>Kalibrace kamery</h1>
+<p>Body 1 a 2 jsou oba konce přední hrany pásky, ke které se při hře díváš. V obraze kamery označ přesně stejná místa jako v Questu, v pořadí 1 až 4 kolem obvodu. Pokud jsi mířil na středy pásek, klikni na průsečíky jejich středových čar. Pokud jsi měřil vnitřní hrany, použij jejich průsečíky. Střed čtyř rohů bude středem hráčovy plochy.</p>
+<div id="preview"><img id="live" alt="Živý obraz kamery"></div><output id="points"></output>
+<button id="undo" disabled>Vrátit poslední bod</button> <button id="reset-image" disabled>Znovu označit rohy v obraze</button> <label>Vodorovný úhel záběru <input id="fov" type="number" placeholder="auto" min="10" max="150" step=".1" size="5"> °</label>
+<p>Podrž B na pravém ovladači 1,2 sekundy, dokud nezavibruje. Pak B pusť. Brýle ukážou skutečnou podlahu. Namiř pravý ovladač na roh pásky. Jakmile na něm leží zaměřovač, stiskni pravou spoušť. Číslo zůstane na podlaze. Po čtvrtém rohu se krátkým B vrátíš do arény nebo můžeš ještě změřit kontrolní bod. Pro kontrolu výšky měřicí hrot leží 8 cm před středem úchopu pravého ovladače. Volitelný pátý bod ověří výšku. Do 30 sekund podrž špičku aspoň 10 cm nad podlahovými body, potvrď ji spouští a klikni na její místo v obraze.</p>
+<p>Po spuštění arény samotné B zahájí měření všech čtyř rohů. Pro rychlé obnovení uložené podlahy drž levou spoušť již před podržením pravého B a potvrď původní rohy 1 a 2.</p>
+<output id="quest" aria-live="polite"></output><button id="solve" disabled>Uložit kameru pro observer</button>
+<output id="result" aria-live="polite"></output>
+<details id="controller"><summary>Kalibrace pravým ovladačem ve VR</summary>
+<ol>
+<li><strong>Podlaha.</strong> Použij uložené čtyři rohy z Questu i jejich označení ve snímku mobilu. Pokud je teprve měříš, začni předním levým rohem a pokračuj přes přední pravý a zadní pravý k zadnímu levému. Přední hrana je na straně skóre.</li>
+<li><strong>Pravá ruka.</strong> Postav se v zarovnané aréně jako při hraní, podívej se před sebe a podrž pravé B. Vlož kroužek na rukojeti do terče. Až terč zezelená, stiskni spoušť a nech ruku ještě chvilku v klidu. V nové sérii projdi osm terčů. Osmý je dopředu s nataženou rukou. Nech rukojeť v záběru mobilu.</li>
+<li><strong>Kontrola.</strong> Po dokončení série označ střed stejné rukojeti na každé uložené fotce. Poslední snímek slouží k nezávislé kontrole před uložením. Pokud potřebuješ další pokus, podrž pravé B a zopakuj sérii pravou rukou.</li>
+</ol>
+<output data-controller="status" aria-live="polite"></output>
+<img data-controller="photo" hidden alt="Pravý ovladač v okamžiku potvrzení terče">
+<button data-controller="back" disabled>Opravit poslední kliknutí</button> <button data-controller="save" disabled>Ověřit a uložit</button>
+</details>
+<details id="spatial"><summary>Upřesnit kameru ve výšce rukou</summary>
+<p>Označ na tyči změřenou výšku. Postav ji svisle na označený roh. Samospoušť ti dá 8 sekund na přesun. Pak se vrať a na zastaveném snímku klikni na značku. Použij postupně rohy 1, 3 a 2. Roh 2 slouží ke kontrole výsledku.</p>
+<label>Výška značky nad podlahou v cm <input id="spatial-height" type="number" required value="100" min="15" max="250" step="0.1"></label>
+<button type="button" id="spatial-photo">Samospoušť · 8 s</button>
+<output id="spatial-status" aria-live="polite"></output>
+<canvas id="spatial-frame" hidden aria-label="Zastavený snímek pro označení výškové značky"></canvas>
+<button type="button" id="spatial-back">Vrátit poslední bod</button>
+<button type="button" id="spatial-save">Ověřit a uložit kameru</button>
+</details><a id="observer-link" href="./?source=native&amp;backend=webgl&amp;viewer=1&amp;camera=external">Otevřít observer</a> <a id="tv-link" href="./?camera=external&amp;source=native&amp;backend=webgl&amp;viewer=1&amp;feed=mobile&amp;tv=1" hidden>Otevřít TV pohled 16:9</a>
+</main><script type="module" src="./calibrate.mjs"></script></html>

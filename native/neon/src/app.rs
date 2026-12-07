@@ -6,6 +6,10 @@ pub const NEON_SSR_STRENGTH: f32 = 0.92;
 pub const NEON_SSR_SCALE: f32 = 0.5;
 use crate::{
     benchmark_replay::Replay,
+    calibration::{
+        sampled_at_ms, Calibration, ControllerCapture, FloorCapture, Input as CalibrationFrame,
+        State as CaptureState, CONTROLLER_TARGET_COUNT, CONTROLLER_TARGET_RADIUS,
+    },
     content::Content,
     game::Game,
     observer::Observer,
@@ -17,7 +21,7 @@ use kristek_rim_native::{
     info::Info,
     measurement::{AppMetrics, Config, ReplayMetrics, Setup},
     presentation::render_scene,
-    xr::{FrameInput, HostApp},
+    xr::{CalibrationInput, CalibrationNotice, ControllerGuide, FloorGuide, FrameInput, HostApp},
 };
 use std::{
     path::PathBuf,
@@ -175,6 +179,17 @@ pub struct App {
     replay_targets: Vec<(u32, Vec3)>,
     view_reference: Mat4,
     glow_logged_views: u8,
+    calibration: Calibration,
+    controller_capture: Option<ControllerCapture>,
+    controller_grip: Option<Vec3>,
+    controller_ready: bool,
+    calibration_notice: Option<(CalibrationNotice, Instant)>,
+    floor_storage: Option<PathBuf>,
+    saved_floor: Option<FloorCapture>,
+    floor_aligned: bool,
+    show_realign_prompt: bool,
+    calibration_haptic: f32,
+    calibration_suppresses_gameplay: bool,
     audio: crate::audio::Audio,
 }
 impl App {
@@ -375,6 +390,17 @@ impl App {
             replay_targets: Vec::with_capacity(16),
             view_reference: Mat4::IDENTITY,
             glow_logged_views: 0,
+            calibration: Calibration::default(),
+            controller_capture: None,
+            controller_grip: None,
+            controller_ready: false,
+            calibration_notice: None,
+            floor_storage: None,
+            saved_floor: None,
+            floor_aligned: false,
+            show_realign_prompt: false,
+            calibration_haptic: 0.,
+            calibration_suppresses_gameplay: false,
             audio: crate::audio::Audio::new(),
         };
         let initial = app.simulation.wait_initial()?;
@@ -443,6 +469,161 @@ impl App {
     pub fn reflection_work(&self) -> [f64; 2] {
         self.post.ssr_work_stats()
     }
+    pub fn with_floor_storage(mut self, path: PathBuf) -> Self {
+        if self.uses_calibration_controls() {
+            match FloorCapture::load(&path) {
+                Ok(floor) => {
+                    log::info!("Saved camera floor loaded");
+                    self.saved_floor = Some(floor);
+                    self.show_realign_prompt = true;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => log::error!("Cannot load saved camera floor: {error}"),
+            }
+            self.floor_storage = Some(path);
+        }
+        self
+    }
+
+    fn publish_calibration(&self) {
+        // Keep the saved floor until all four replacement points have been accepted.
+        let measuring_floor = self.calibration.is_active() && !self.calibration.is_realigning();
+        if let Some(floor) = self.saved_floor.as_ref().filter(|_| !measuring_floor) {
+            let mut wire = serde_json::json!(floor);
+            wire["state"] = serde_json::json!("complete");
+            wire["alignmentRequired"] = serde_json::json!(!self.floor_aligned);
+            log::info!("NEON_CAL {wire}");
+        } else if let Some(session) = self.calibration.session.as_ref() {
+            let wire = serde_json::json!({
+                "session": session.id,
+                "revision": session.revision,
+                "state": session.state.wire_name(),
+                "points": session.points,
+            });
+            log::info!("NEON_CAL {wire}");
+        }
+    }
+
+    fn save_floor(&self) {
+        if let Some((floor, path)) = self.saved_floor.as_ref().zip(self.floor_storage.as_ref()) {
+            match floor.save(path) {
+                Ok(()) => log::info!("Camera floor saved; revision={}", floor.revision),
+                Err(error) => log::error!("Cannot save camera floor: {error}"),
+            }
+        }
+    }
+
+    fn publish_alignment_change(&mut self) {
+        if let Some(floor) = &mut self.saved_floor {
+            floor.revision += 1;
+            self.save_floor();
+            self.publish_calibration();
+        }
+    }
+
+    fn show_calibration_notice(&mut self, notice: CalibrationNotice) {
+        self.calibration_notice = Some((notice, Instant::now() + Duration::from_secs(8)));
+    }
+
+    fn clear_controller_capture(&mut self) -> bool {
+        self.controller_capture = None;
+        self.controller_grip = None;
+        self.controller_ready = false;
+        self.saved_floor
+            .as_mut()
+            .is_some_and(FloorCapture::clear_controller)
+    }
+
+    fn clear_incomplete_controller_capture(&mut self) -> bool {
+        if self
+            .saved_floor
+            .as_ref()
+            .is_some_and(|floor| floor.controller_samples.len() == floor.run_target_count())
+        {
+            return false;
+        }
+        self.clear_controller_capture()
+    }
+
+    fn update_controller_capture(
+        &mut self,
+        input: &FrameInput,
+        tracked_grip: Option<Mat4>,
+        trigger: bool,
+    ) {
+        let Some((capture, floor)) = self
+            .controller_capture
+            .as_mut()
+            .zip(self.saved_floor.as_mut())
+        else {
+            return;
+        };
+        let grip = tracked_grip
+            .filter(|_| input.head.is_some() && input.dt > 0.)
+            .map(|pose| self.view_reference.transform_point3(pose.w_axis.truncate()))
+            .filter(|position| position.is_finite());
+        self.controller_grip = grip;
+        self.controller_ready =
+            capture.update(floor.controller_samples.len(), grip, Instant::now());
+        if !trigger {
+            return;
+        }
+        let captured = self.controller_ready
+            && grip
+                .zip(sampled_at_ms())
+                .is_some_and(|(point, time)| floor.append_controller_sample(point, time));
+        if !captured {
+            self.calibration_haptic = 0.2;
+            return;
+        }
+        self.controller_ready = false;
+        if floor.controller_samples.len() == CONTROLLER_TARGET_COUNT {
+            self.controller_capture = None;
+            self.show_calibration_notice(CalibrationNotice::HandReady);
+            self.calibration_haptic = 1.;
+        } else {
+            self.calibration_haptic = 0.6;
+        }
+        self.publish_alignment_change();
+    }
+
+    fn store_completed_floor(&mut self) {
+        let Some(session) = self
+            .calibration
+            .session
+            .as_ref()
+            .filter(|s| s.state == CaptureState::Complete)
+        else {
+            return;
+        };
+        let Ok(raw_points) = <[[f32; 3]; 4]>::try_from(session.points.as_slice()) else {
+            return;
+        };
+        let arena_point = |point| {
+            self.view_reference
+                .transform_point3(Vec3::from_array(point))
+                .to_array()
+        };
+        let same_capture = self
+            .saved_floor
+            .as_ref()
+            .filter(|floor| floor.id == session.id);
+        let points = same_capture.map_or_else(|| raw_points.map(arena_point), |floor| floor.points);
+        if self.floor_aligned && same_capture.is_none() {
+            self.simulation.set_floor_footprint(Some(points));
+        }
+        self.saved_floor = Some(FloorCapture {
+            id: session.id.clone(),
+            revision: same_capture.map_or(session.revision, |floor| floor.revision + 1),
+            points,
+            check_point: session.check_point.map(arena_point),
+            controller_run: None,
+            controller_target_count: None,
+            controller_samples: Vec::new(),
+        });
+        self.save_floor();
+    }
+
     pub fn tick_replay(&mut self, input: FrameInput) -> Result<(), String> {
         self.tick_input(input)?;
         // tick_input may already consume the completed publication. Waiting
@@ -498,6 +679,28 @@ impl HostApp for App {
         self.audio.set_active(active);
         if active {
             self.simulation.new_session();
+            #[cfg(target_os = "android")]
+            if self.saved_floor.is_some() {
+                // The host calls set_xr for a new OpenXR space, independently
+                // of focus changes on the same space handle.
+                self.calibration.dismiss_check();
+                self.calibration.cancel();
+                self.clear_incomplete_controller_capture();
+                self.view_reference = Mat4::IDENTITY;
+                self.floor_aligned = false;
+                self.simulation.set_floor_footprint(None);
+                self.show_realign_prompt = true;
+                self.show_calibration_notice(CalibrationNotice::AlignFloor);
+                self.publish_alignment_change();
+            } else if self.uses_calibration_controls() {
+                let wire = serde_json::json!({
+                    "session": crate::calibration::new_session_id(),
+                    "revision": 0,
+                    "state": "reset",
+                    "points": [],
+                });
+                log::info!("NEON_CAL {wire}");
+            }
         }
     }
     fn set_refresh_hz(&mut self, hz: Option<f32>) {
@@ -515,7 +718,213 @@ impl HostApp for App {
         self.info
             .toggle(&mut self.renderer.scene, &mut self.player)?;
         self.renderer.set_debug_diagnostics(self.info.enabled);
+        if !self.info.enabled {
+            self.calibration.dismiss_check();
+            if self.calibration.cancel() {
+                self.publish_calibration();
+            }
+        }
         Ok(())
+    }
+    fn room_points(&self) -> &[[f32; 3]] {
+        self.calibration
+            .session
+            .as_ref()
+            .map_or(&[], |s| s.points.as_slice())
+    }
+    fn room_check_mode(&self) -> bool {
+        self.calibration.awaits_check()
+    }
+    fn controller_guide(&self) -> Option<ControllerGuide> {
+        let capture = self.controller_capture.as_ref()?;
+        let index = self.saved_floor.as_ref()?.controller_samples.len();
+        let raw_from_arena = self.view_reference.inverse();
+        let raw_point = |point| raw_from_arena.transform_point3(point);
+        Some(ControllerGuide {
+            target: raw_point(capture.target(index)),
+            grip: self.controller_grip.map(raw_point),
+            ready: self.controller_ready,
+            index,
+            total: CONTROLLER_TARGET_COUNT,
+            label: capture.label(index),
+            radius: CONTROLLER_TARGET_RADIUS,
+        })
+    }
+    fn floor_guide(&self) -> Option<FloorGuide> {
+        if !self.calibration.is_active() {
+            return None;
+        }
+        let plan = self
+            .saved_floor
+            .as_ref()
+            .filter(|_| self.calibration.is_realigning())
+            .map(|floor| floor.points);
+        Some(FloorGuide {
+            index: self.room_points().len(),
+            total: if plan.is_some() { 2 } else { 4 },
+            plan,
+            retry: self.calibration.floor_retry(),
+        })
+    }
+    fn calibration_notice(&self) -> Option<CalibrationNotice> {
+        self.calibration_notice
+            .filter(|(_, deadline)| Instant::now() < *deadline)
+            .map(|(notice, _)| notice)
+    }
+    fn wants_room_view(&self) -> bool {
+        self.calibration.is_active()
+            || self.calibration.awaits_check()
+            || self.controller_capture.is_some()
+    }
+    fn room_view_failed(&mut self) {
+        self.show_calibration_notice(CalibrationNotice::RoomUnavailable);
+        if self.calibration.room_view_failed() {
+            self.publish_calibration();
+        }
+    }
+    fn uses_calibration_controls(&self) -> bool {
+        self.replay.is_none() && self.measurement_setup.is_none()
+    }
+    fn reference_space_changed(&mut self, previous_from_current: Option<Mat4>) {
+        self.calibration.dismiss_check();
+        let cancelled = self.calibration.cancel();
+        let controller_cleared = self.clear_incomplete_controller_capture();
+        self.calibration_notice = None;
+        if let Some(transform) = previous_from_current.filter(|_| self.floor_aligned) {
+            self.view_reference *= transform;
+        } else if self.floor_aligned {
+            self.view_reference = Mat4::IDENTITY;
+            self.floor_aligned = false;
+            self.simulation.set_floor_footprint(None);
+            self.show_realign_prompt = true;
+            self.show_calibration_notice(CalibrationNotice::AlignFloor);
+        } else {
+            self.view_reference = Mat4::IDENTITY;
+        }
+        if controller_cleared || self.show_realign_prompt {
+            self.publish_alignment_change();
+        }
+        self.reset_tracking();
+        if cancelled {
+            self.publish_calibration();
+        }
+    }
+    fn tick_xr_input(
+        &mut self,
+        input: FrameInput,
+        calibration: CalibrationInput,
+    ) -> Result<(), String> {
+        if self.uses_calibration_controls() {
+            if self.show_realign_prompt && input.head.is_some() {
+                self.show_realign_prompt = false;
+                if !self.info.enabled {
+                    self.toggle_info()?;
+                }
+            }
+            let was_collecting = self.calibration.is_active();
+            let frame = CalibrationFrame {
+                enabled: self.info.enabled,
+                dt: if input.head.is_some() { input.dt } else { 0. },
+                button_down: calibration.button_down,
+                right_trigger: input.triggers[1],
+                left_trigger: input.triggers[0],
+                controller_available: self.floor_aligned && self.saved_floor.is_some(),
+                controller_active: self.controller_capture.is_some(),
+                controller_trigger_active: calibration.right_trigger_active,
+                game_buttons_down: input.primary || input.triggers.into_iter().any(|down| down),
+                tracked_tip: if self.calibration.awaits_check() {
+                    calibration.tracked_tip()
+                } else {
+                    calibration.floor_target
+                },
+                realign_length: self
+                    .saved_floor
+                    .as_ref()
+                    .filter(|_| !self.floor_aligned)
+                    .map(FloorCapture::edge_length),
+            };
+            let outcome = self
+                .calibration
+                .update(frame, crate::calibration::new_session_id);
+            self.calibration_suppresses_gameplay = outcome.suppress_gameplay;
+            self.calibration_haptic = self.calibration_haptic.max(outcome.haptic);
+            if outcome.toggle_controller {
+                self.calibration_notice = None;
+                let was_active = self.controller_capture.is_some();
+                let cleared = self.clear_controller_capture();
+                if !was_active {
+                    self.controller_capture = input
+                        .head
+                        .and_then(|head| ControllerCapture::new(self.view_reference * head));
+                    if let Some(floor) = self
+                        .saved_floor
+                        .as_mut()
+                        .filter(|_| self.controller_capture.is_some())
+                    {
+                        floor.start_controller_run(crate::calibration::new_session_id());
+                    }
+                }
+                if cleared || self.controller_capture.is_some() {
+                    self.publish_alignment_change();
+                }
+                if !self.info.enabled {
+                    self.toggle_info()?;
+                }
+            }
+            if outcome.changed && self.calibration.is_active() {
+                self.calibration_notice = None;
+            }
+            if outcome.replacing_floor && self.clear_controller_capture() {
+                self.publish_alignment_change();
+            }
+            self.update_controller_capture(
+                &input,
+                calibration.tracked_right_grip,
+                outcome.controller_trigger,
+            );
+            if was_collecting && outcome.changed && self.calibration.awaits_check() {
+                if let Some((centre, front)) = crate::calibration::floor_frame(self.room_points()) {
+                    self.view_reference = glam::camera::rh::view::look_to_mat4(
+                        Vec3::from_array(centre),
+                        Vec3::from_array(front),
+                        Vec3::Y,
+                    );
+                    self.floor_aligned = true;
+                    self.show_calibration_notice(CalibrationNotice::FloorReady);
+                    self.reset_tracking();
+                }
+            }
+            if let Some((edge, floor)) = outcome.aligned_edge.zip(self.saved_floor.as_ref()) {
+                self.view_reference = floor.reference_from_edge(edge);
+                self.simulation.set_floor_footprint(Some(floor.points));
+                self.floor_aligned = true;
+                self.show_calibration_notice(CalibrationNotice::FloorReady);
+                self.reset_tracking();
+                self.publish_alignment_change();
+            }
+            if outcome.short_press
+                || (outcome.changed && self.calibration.is_active() && !self.info.enabled)
+            {
+                self.toggle_info()?;
+            }
+            if outcome.changed && outcome.aligned_edge.is_none() {
+                self.store_completed_floor();
+                self.publish_calibration();
+            }
+        }
+        let mut input = input;
+        if self.replay.is_none() && self.view_reference != Mat4::IDENTITY {
+            for pose in input
+                .hands
+                .iter_mut()
+                .chain(input.rays.iter_mut())
+                .chain(std::iter::once(&mut input.head))
+                .flatten()
+            {
+                *pose = self.view_reference * *pose;
+            }
+        }
+        self.tick_input(input)
     }
     fn reference(&self) -> Mat4 {
         self.view_reference
@@ -556,11 +965,68 @@ impl HostApp for App {
             self.published
                 .map_or(0., |t| t.elapsed().as_secs_f64() * 1000.),
         ));
-        self.info.refresh(&mut self.renderer);
+        if let Some((status, count)) = self.calibration.panel_status() {
+            let total = if self.calibration.is_realigning() {
+                2
+            } else {
+                4
+            };
+            let mut rows = vec![
+                ("POINTS", format!("{count} / {total}")),
+                ("CAMERA", status.into()),
+            ];
+            if self.calibration.is_active() {
+                rows.push(("SAMPLE", "R TRIGGER".into()));
+                rows.push(("CANCEL", "HOLD RIGHT B".into()));
+            } else if self.calibration.awaits_check() {
+                rows.push(("CHECK", "LIFT TIP + R TRIGGER".into()));
+                rows.push(("SKIP", "B OR Y".into()));
+            }
+            self.info.refresh_with_rows(&mut self.renderer, Some(&rows));
+        } else if self.saved_floor.is_some() && !self.floor_aligned {
+            let rows = [
+                ("CAMERA", "ALIGN SAVED FLOOR".into()),
+                ("START", "HOLD L TRIGGER + B".into()),
+                ("CORNERS", "1  2".into()),
+            ];
+            self.info.refresh_with_rows(&mut self.renderer, Some(&rows));
+        } else if let Some(floor) = &self.saved_floor {
+            let count = floor.controller_samples.len();
+            let rows = [
+                (
+                    "GRIP POINTS",
+                    format!(
+                        "{count} / {}",
+                        if floor.controller_run.is_some() {
+                            floor.run_target_count()
+                        } else {
+                            CONTROLLER_TARGET_COUNT
+                        }
+                    ),
+                ),
+                ("GRIP", "HOLD RIGHT B".into()),
+                ("NEW FLOOR", "HOLD L TRIGGER + B".into()),
+            ];
+            self.info.refresh_with_rows(&mut self.renderer, Some(&rows));
+        } else {
+            self.info.refresh(&mut self.renderer);
+        }
         self.renderer.draw_calls = 0;
         self.renderer.main_draw_calls = 0;
         self.renderer.begin_external_scene_frame(input.dt);
-        self.simulation.submit(input)?;
+        let simulation_input = if self.calibration_suppresses_gameplay {
+            FrameInput {
+                hands: [None; 2],
+                rays: [None; 2],
+                axes: [0.; 3],
+                triggers: [false; 2],
+                primary: false,
+                ..input
+            }
+        } else {
+            input
+        };
+        self.simulation.submit(simulation_input)?;
         let mut boost_activated = false;
         if let Some(snapshot) = self.simulation.poll()? {
             boost_activated = snapshot.state["catWildRemaining"].as_f64().unwrap_or(0.) > 0.
@@ -654,7 +1120,13 @@ impl HostApp for App {
         self.last_frame = Some(now);
     }
     fn take_haptics(&mut self) -> [f32; 2] {
-        self.simulation.take_haptics()
+        let gameplay = self.simulation.take_haptics();
+        let calibration = std::mem::take(&mut self.calibration_haptic);
+        if self.calibration_suppresses_gameplay {
+            [0., calibration]
+        } else {
+            gameplay
+        }
     }
 }
 

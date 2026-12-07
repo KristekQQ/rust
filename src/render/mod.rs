@@ -12,6 +12,8 @@ mod depth_resolve;
 mod font_glow;
 mod half_glow;
 pub(crate) mod neon_glow;
+#[cfg(target_arch = "wasm32")]
+mod person_layer;
 pub mod pipeline;
 #[cfg(target_arch = "wasm32")]
 pub mod state;

@@ -1043,6 +1043,43 @@ pub fn set_grid_visible(show: bool) {
 }
 
 #[wasm_bindgen]
+pub fn set_person_frame(width: u32, height: u32, rgba: &[u8]) -> bool {
+    STATE.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|s| s.borrow_mut().set_person_frame(width, height, rgba))
+    })
+}
+
+#[wasm_bindgen]
+pub fn set_person_layer(depth_ndc: f32, opacity: f32, slope_x: f32, slope_y: f32) -> bool {
+    STATE.with(|slot| {
+        slot.borrow().as_ref().is_some_and(|s| {
+            s.borrow_mut()
+                .set_person_layer(depth_ndc, opacity, slope_x, slope_y)
+        })
+    })
+}
+
+#[wasm_bindgen]
+pub fn set_fixed_camera(eye: &[f32], forward: &[f32], up: &[f32], yfov: f32, aspect: f32) -> bool {
+    if eye.len() != 3 || forward.len() != 3 || up.len() != 3 {
+        return false;
+    }
+    STATE.with(|slot| {
+        slot.borrow().as_ref().is_some_and(|s| {
+            s.borrow_mut().set_fixed_camera(
+                glam::Vec3::from_slice(eye),
+                glam::Vec3::from_slice(forward),
+                glam::Vec3::from_slice(up),
+                yfov,
+                aspect,
+            )
+        })
+    })
+}
+
+#[wasm_bindgen]
 pub fn set_camera_view(px: f32, py: f32, pz: f32, tx: f32, ty: f32, tz: f32) -> bool {
     let accepted = CAMERA.with(|camera| {
         camera.borrow().as_ref().is_some_and(|c| {

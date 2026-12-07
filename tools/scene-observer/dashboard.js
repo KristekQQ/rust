@@ -1,12 +1,43 @@
+import {externalCameraFeed} from './external-camera-feed.mjs';
+
 const $=selector=>document.querySelector(selector);
 const frame=$('#observer'),params=new URLSearchParams(location.search);
 const viewerOnly=params.get('viewer')==='1';
+const cameraButtons=[...document.querySelectorAll('[data-camera]')];
+const externalButtons=cameraButtons.filter(button=>button.dataset.camera==='external');
+const calibrationLinks=[...document.querySelectorAll('[data-calibration-feed]')];
+const viewUrl=new URL(frame.src);
+let activeFeed=externalCameraFeed(params.get('feed'));
+let activeCamera='side',floorCapture=null;
+const stationCameras=new Map();
+let stationCheckedAt=-Infinity,stationLoaded=false;
+
+function showCamera(camera,feed){
+    cameraButtons.forEach(button=>button.setAttribute('aria-pressed',String(
+        button.dataset.camera===camera&&(camera!=='external'||button.dataset.feed===feed.id),
+    )));
+}
+
+function loadView(camera,feed){
+    viewUrl.searchParams.set('camera',camera);
+    if(feed.id==='mobile')viewUrl.searchParams.set('feed',feed.id);
+    else viewUrl.searchParams.delete('feed');
+    if(frame.src!==viewUrl.href)frame.src=viewUrl.href;
+}
+
 if(viewerOnly)document.querySelector('.actions').style.display='none';
-if(params.get('backend')==='webgl')frame.src+='&backend=webgl';
+if(params.get('backend')==='webgl')viewUrl.searchParams.set('backend','webgl');
+if(params.get('tv')==='1'){
+    viewUrl.searchParams.set('tv','1');
+    document.body.classList.add('tv-dashboard');
+}
 if(params.get('source')==='native'){
-    frame.src+='&source=native';$('#mode').textContent='BRÝLE';
+    viewUrl.searchParams.set('source','native');$('#mode').textContent='BRÝLE';
     $('#notice').textContent='Skutečný stav scény z brýlí: ovoce, řezy, objekty a jejich pohyb. Čekám na nativní přenos.';
 }
+if(params.get('camera')==='external')activeCamera='external';
+showCamera(activeCamera,activeFeed);
+loadView(activeCamera,activeFeed);
 let worker=null,metrics={},lastMode='';
 const stage=document.querySelector('.stage'),fullscreenButton=$('#fullscreen');
 function fullscreenState(){
@@ -36,9 +67,12 @@ $('#demo').onclick=()=>{
     $('#pause').textContent='Pozastavit zdroj';$('#pause').dataset.paused='0';
 };
 $('#pause').onclick=()=>{const value=$('#pause').dataset.paused!=='1';$('#pause').dataset.paused=value?'1':'0';worker?.postMessage({type:'pause',value});$('#pause').textContent=value?'Pokračovat':'Pozastavit zdroj';};
-document.querySelectorAll('[data-camera]').forEach(button=>button.onclick=()=>{
-    document.querySelectorAll('[data-camera]').forEach(b=>b.setAttribute('aria-pressed',String(b===button)));
-    frame.contentWindow.postMessage({type:'camera',camera:button.dataset.camera},location.origin);
+cameraButtons.forEach(button=>button.onclick=()=>{
+    activeCamera=button.dataset.camera;
+    const feed=button.dataset.feed?externalCameraFeed(button.dataset.feed):activeFeed;
+    showCamera(activeCamera,feed);
+    if(feed!==activeFeed){activeFeed=feed;loadView(activeCamera,feed);}
+    else frame.contentWindow.postMessage({type:'camera',camera:activeCamera},location.origin);
 });
 const glowButton=$('#glow');
 glowButton.onclick=()=>{
@@ -46,7 +80,12 @@ glowButton.onclick=()=>{
     glowButton.setAttribute('aria-pressed',String(enabled));
     frame.contentWindow.postMessage({type:'glow',enabled},location.origin);
 };
-$('#compare').onclick=()=>{const view=new URL('./view.html?camera=player',location.href);if(params.get('backend'))view.searchParams.set('backend',params.get('backend'));if(params.get('source')==='native')view.searchParams.set('source','native');window.open(view,'apollo-observer-second','width=960,height=640');};
+$('#compare').onclick=()=>{const view=new URL(frame.src);view.searchParams.set('camera','player');window.open(view,'apollo-observer-second','width=960,height=640');};
+frame.addEventListener('load',()=>{
+    frame.contentWindow.postMessage({type:'camera',camera:activeCamera},location.origin);
+    frame.contentWindow.postMessage({type:'calibrated-floor',capture:floorCapture},location.origin);
+    if(glowButton.getAttribute('aria-pressed')==='false')frame.contentWindow.postMessage({type:'glow',enabled:false},location.origin);
+});
 window.addEventListener('message',event=>{
     if(event.origin!==location.origin||event.source!==frame.contentWindow)return;
     if(event.data.type==='observer-debug-capabilities'){
@@ -77,3 +116,41 @@ window.addEventListener('message',event=>{
 window.addEventListener('pagehide',()=>{worker?.postMessage({type:'stop'});worker?.terminate();},{once:true});
 globalThis.observerDemo={get metrics(){return metrics;},get source(){return worker;},start:()=>$('#demo').click(),pause:()=>$('#pause').click()};
 if(!viewerOnly&&params.has('demo')&&params.get('source')!=='native')$('#demo').click();
+
+function updateExternalButtons(){
+    for(const button of externalButtons){
+        const {label,poseKey}=externalCameraFeed(button.dataset.feed);
+        let saved=stationCameras.get(button.dataset.feed);
+        if(!saved)try{saved=JSON.parse(localStorage.getItem(poseKey));}catch{}
+        button.hidden=!saved;
+        const aligned=saved&&floorCapture?.state==='complete'&&floorCapture.session===saved.session&&!floorCapture.alignmentRequired;
+        button.title=aligned?`${label} · kalibrovaný pohled`:`${label} · ověř zarovnání herní plochy v Questu`;
+    }
+    if(stationLoaded&&activeCamera==='external'&&externalButtons.find(button=>button.dataset.feed===activeFeed.id).hidden){
+        activeCamera='side';showCamera(activeCamera,activeFeed);
+        frame.contentWindow.postMessage({type:'camera',camera:activeCamera},location.origin);
+    }
+}
+updateExternalButtons();
+window.addEventListener('storage',updateExternalButtons);
+async function checkCalibration() {
+    try {
+        if(performance.now()-stationCheckedAt>5000){
+            stationCheckedAt=performance.now();
+            const profiles=await Promise.all(externalButtons.map(async button=>{
+                const feed=button.dataset.feed;
+                const r=await fetch('/api/station-camera?feed='+encodeURIComponent(feed),{cache:'no-store',signal:AbortSignal.timeout(2000)});
+                if(r.ok)stationCameras.set(feed,(await r.json()).pose);
+                return r.ok;
+            }));
+            stationLoaded=profiles.every(Boolean);
+        }
+        const {enabled,capture}=await (await fetch('/api/calibration',{cache:'no-store'})).json();
+        floorCapture=capture;
+        for(const link of calibrationLinks)link.hidden=!enabled&&link.dataset.calibrationFeed!=='mobile';
+        frame.contentWindow.postMessage({type:'calibrated-floor',capture:floorCapture},location.origin);
+        updateExternalButtons();
+    } catch {}
+    setTimeout(checkCalibration,1500);
+}
+checkCalibration();

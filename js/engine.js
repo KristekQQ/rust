@@ -710,6 +710,20 @@ async function initializeEngine(canvas, backend, initialization) {
             if (handedness !== 'left' && handedness !== 'right') throw new Error('Camera handedness must be left or right');
             accepted(wasm.set_camera_handedness(handedness === 'right'));
         },
+        /** @param {number} width @param {number} height @param {Uint8Array} rgba */
+        setPersonFrame(width, height, rgba) {
+            if (![width, height].every(value => Number.isInteger(value) && value > 0 && value <= 0xffffffff)
+                || !(rgba instanceof Uint8Array) || rgba.length !== width * height * 4) {
+                throw new Error('Neplatné rozměry nebo délka RGBA snímku osoby.');
+            }
+            accepted(wasm.set_person_frame(width, height, rgba));
+        },
+        /** @param {number} depthNdc @param {number} opacity @param {number} [slopeX] @param {number} [slopeY] */
+        setPersonLayer(depthNdc, opacity, slopeX = 0, slopeY = 0) {
+            accepted(wasm.set_person_layer(depthNdc, opacity, slopeX, slopeY));
+        },
+        /** @param {Vector3} eye @param {Vector3} forward @param {Vector3} up @param {number} yfov @param {number} aspect */
+        setFixedCamera(eye,forward,up,yfov,aspect) {accepted(wasm.set_fixed_camera(Float32Array.from(eye),Float32Array.from(forward),Float32Array.from(up),yfov,aspect));},
         /** @param {Vector3} position @param {Vector3} target */
         setOrbitView(position,target) {accepted(wasm.set_orbit_view(...position,...target));},
         /** @param {number} dx @param {number} dy @param {number} [zoom] */

@@ -67,6 +67,13 @@ impl Info {
         self.log_elapsed = 0.;
     }
     pub fn refresh(&mut self, renderer: &mut webgpu_wasm::render::renderer::SceneRenderer) {
+        self.refresh_with_rows(renderer, None);
+    }
+    pub fn refresh_with_rows(
+        &mut self,
+        renderer: &mut webgpu_wasm::render::renderer::SceneRenderer,
+        panel_rows: Option<&[(&'static str, String)]>,
+    ) {
         if !self.enabled || self.refresh_elapsed < 0.25 {
             return;
         }
@@ -104,9 +111,13 @@ impl Info {
         if let Some((_, age_ms)) = self.simulation {
             rows.push(("SIM AGE MS", format!("{age_ms:.2}")));
         }
-        renderer
-            .scene
-            .update_info_panels(PanelKind::Diagnostics, &rows);
+        if let Some(panel_rows) = panel_rows {
+            renderer.scene.update_info_panel(self.panel, panel_rows);
+        } else {
+            renderer
+                .scene
+                .update_info_panels(PanelKind::Diagnostics, &rows);
+        }
         if self.log_elapsed >= 1. {
             self.log_elapsed = 0.;
             log::info!("Native frame: app_fps={:.1} display_hz={:?} frame_ms={:.2} p95_ms={:.2} app_work_plus_gpu_wait_ms={:.2} draws={}",self.timing.fps,self.refresh_hz,self.timing.frame_ms,self.timing.frame_p95_ms,self.work_ms,renderer.draw_calls);

@@ -325,7 +325,7 @@ export type RawEngine = Pick<typeof wasm,
     "clear_lights" | "set_light" | "set_light_orbit" | "clear_light_orbit" |
     "schedule_rotate" | "schedule_remove_object" | "schedule_remove_light" |
     "set_projectile" |
-    "set_camera_mode" | "set_grid_visible" | "set_light_helpers_visible" | "resize" | "renderer_backend" | "set_frustum_culling" | "set_render_effects" | "set_simulation_paused"> & {screenToPlane(point:readonly [number,number],height?:number):Vector3;worldToScreen(point:Vector3):readonly[number,number]|null;/** Built-in desktop view orientation; default left. XR matrices are independent. */ setCameraHandedness(handedness:"left"|"right"):void;setOrbitView(position:Vector3,target:Vector3):void;adjustOrbit(dx:number,dy:number,zoom?:number):void;cameraViewState():CameraViewState};
+    "set_camera_mode" | "set_grid_visible" | "set_light_helpers_visible" | "resize" | "renderer_backend" | "set_frustum_culling" | "set_render_effects" | "set_simulation_paused"> & {screenToPlane(point:readonly [number,number],height?:number):Vector3;worldToScreen(point:Vector3):readonly[number,number]|null;/** Built-in desktop view orientation; default left. XR matrices are independent. */ setCameraHandedness(handedness:"left"|"right"):void;setFixedCamera(eye:Vector3,forward:Vector3,up:Vector3,yfov:number,aspect:number):void;setOrbitView(position:Vector3,target:Vector3):void;adjustOrbit(dx:number,dy:number,zoom?:number):void;cameraViewState():CameraViewState};
 export interface RenderStats {
     total: number; visible: number; culled: number;
     /** Legacy object-batch estimate after object culling; excludes helpers and does not account for glTF primitive culling/instancing. Use debugStats().mainDrawCalls for actual main-view commands. */
@@ -518,6 +518,10 @@ export interface DebugSceneBounds {
     truncated: boolean;
 }
 export type Engine = Readonly<RawEngine & {
+    /** Upload a top-first sRGB frame with straight RGBA alpha for the desktop person layer. */
+    setPersonFrame(width: number, height: number, rgba: Uint8Array): void;
+    /** Set depth and opacity in [0,1]. Slopes offset depth per unit of clip X/Y. Zero opacity disables the layer. */
+    setPersonLayer(depthNdc: number, opacity: number, slopeX?: number, slopeY?: number): void;
     /** Experimental ordered worker publications, Rust-owned scene validation. */
     applySimulationPublication(bytes:Uint8Array,localObjects?:SceneObject[],spawns?:{id:number;parentId:number}[]):void;
     setSceneAuthoringPaused(paused:boolean):void;

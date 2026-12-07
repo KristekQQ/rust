@@ -1,0 +1,61 @@
+<!doctype html><html lang="cs"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Výřez hráče</title><style>body{background:#121419;color:white;font:18px system-ui}canvas{width:100%;background:#173757}button{padding:12px}html{min-height:100%}html.quiet,html.quiet body{background:#000}html.quiet body>:not(#link-status){display:none!important}#link-status{color:#bbb;font-size:16px;padding:12px}</style>
+<h1>Výřez hráče</h1><p id="link-status" role="status">Čekám na první snímek potvrzený počítačem…</p><p id="status">Otevírám zadní kameru…</p><button hidden id="retry">Spustit kameru</button><video playsinline muted hidden></video><canvas></canvas><button id="room">Uložit prázdnou místnost</button><button id="dim">Zhasnout náhled</button><script src="camera-clock.js"></script><script>
+const requestedLink=new URLSearchParams(location.search).get('link');
+const canSendMedia=typeof HTMLCanvasElement.prototype.captureStream==='function';
+let useMediaTrack=requestedLink==='media' && canSendMedia;
+</script><script src="rtc-link.js?v=direct3"></script><script src="video-publisher.js?v=adaptive1"></script><script src="publish.js?v=wifi5"></script><script src="media-track.js?v=2"></script><script src="camera-uplink.js?v=1"></script><script src="room-matte.js?v=body2"></script><script src="package/selfie_segmentation.js"></script><script>
+const video=document.querySelector('video'),canvas=document.querySelector('canvas'),out=document.querySelector('#status'),retry=document.querySelector('#retry'),ctx=canvas.getContext('2d');
+const seg=new SelfieSegmentation({locateFile:name=>'package/'+name});seg.setOptions({modelSelection:0});
+let frameCapture = null;
+const quiet = () => document.documentElement.classList.contains('quiet');
+function setQuiet(value) {
+ document.documentElement.classList.toggle('quiet',value);
+ localStorage.setItem('quietCapture',value?'1':'0');
+}
+setQuiet(localStorage.getItem('quietCapture')!=='0');
+const linkStatus=document.querySelector('#link-status');
+setInterval(()=>{
+ const now=performance.now();
+ const healthy=useMediaTrack ? mediaPeer?.connectionState==='connected' : now-lastFrameAck < 3000;
+ linkStatus.hidden=healthy && quiet();
+ const message=healthy?'Přenos kamery je připojený.':Number.isFinite(lastFrameAck)?'Přenos obrazu se přerušil. Čekám na spojení…':'Čekám na první snímek potvrzený počítačem…';
+ if(linkStatus.textContent!==message)linkStatus.textContent=message;
+},1000);
+document.addEventListener('click',e=>{if(quiet()) setQuiet(false); else if(e.target.id==='dim') setQuiet(true);});
+document.querySelector('#room').onclick=()=>{
+ if(!roomMatte||video.readyState<2)return;
+ const snapshot=document.createElement('canvas');
+ snapshot.width=video.videoWidth;snapshot.height=video.videoHeight;
+ snapshot.getContext('2d').drawImage(video,0,0);
+ roomMatte.setReference(snapshot);
+ localStorage.setItem('camera.emptyRoom.rear1x',snapshot.toDataURL('image/jpeg',.92));
+ document.querySelector('#room').textContent='Prázdná místnost uložena';
+};
+seg.onResults(r=>{
+ const width=canvas.width,height=canvas.height;
+ drawForegroundMask(r.segmentationMask,Math.floor(width/2),Math.floor(height/2));
+ const refined=roomMatte?.apply(r.image,maskSurface,performance.now());
+ if(refined && refined!==maskSurface){
+  maskContext.globalCompositeOperation='copy';
+  maskContext.drawImage(refined,0,0);
+ }
+ if(!quiet()){
+  ctx.globalCompositeOperation='copy';
+  ctx.drawImage(maskSurface,0,0,width,height);
+  ctx.globalCompositeOperation='source-in';
+  ctx.drawImage(r.image,0,0,width,height);
+ }
+ if(useMediaTrack)capturePackedFrame(r.image,width,height,frameCapture);
+ else void publishPair(r.image,width,height,frameCapture);
+});
+let samples=[],count=0;
+async function start(){retry.hidden=true;try{video.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:768},height:{ideal:432}},audio:false});await video.play();canvas.width=video.videoWidth;canvas.height=video.videoHeight;out.textContent='Připravuji model…';for(;;){const meta=await new Promise(r=>video.requestVideoFrameCallback((_,frame)=>r(frame)));frameCapture=synchronizedCapture(meta);const t=performance.now();await seg.send({image:video});const dt=performance.now()-t;if(++count>5){samples.push(dt);if(samples.length>90)samples.shift();if(count%10===0){const sorted=[...samples].sort((a,b)=>a-b);out.textContent='Maska a složení · medián '+sorted[Math.floor(sorted.length*.5)].toFixed(1)+' ms · p95 '+sorted[Math.floor(sorted.length*.95)].toFixed(1)+' ms';}}}}catch(e){document.documentElement.classList.remove('quiet');video.srcObject?.getTracks().forEach(t=>t.stop());out.textContent=e.name+' · '+e.message;retry.hidden=false;}}
+let screenLock;
+async function keepCaptureVisible(){
+ if(document.visibilityState==='visible' && !screenLock && navigator.wakeLock){
+  try{screenLock=await navigator.wakeLock.request('screen');screenLock.addEventListener('release',()=>screenLock=null,{once:true});}catch{}
+ }
+}
+document.addEventListener('visibilitychange',keepCaptureVisible);
+keepCaptureVisible();retry.onclick=start;start();
+</script></html>

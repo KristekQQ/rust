@@ -1,3 +1,4 @@
+import {followCalibration} from './calibration-feed.mjs';
 import http from 'node:http';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
@@ -7,12 +8,16 @@ import { WireCache, decodePacket, encodePacket, encodeRecording, RECORDING_LIMIT
 import {createNativePoseBridge} from './native-poses.mjs';
 import {createNativeSceneBridge} from './native-scene.mjs';
 import {encodeByteDelta} from './byte-delta.mjs';
+import {createControllerFramePairer} from './controller-frames.mjs';
+import {controllerTargetCount,MAX_CONTROLLER_TARGET_COUNT} from './calibration-controller-run.mjs';
+import {createStationProfiles, readStationPoseBody, STATION_FEEDS} from './station-profile-store.mjs';
 const loopback = host => ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(host);
 const mime = { '.html':'text/html', '.js':'text/javascript', '.mjs':'text/javascript', '.json':'application/json', '.wasm':'application/wasm', '.css':'text/css', '.svg':'image/svg+xml', '.png':'image/png', '.jpg':'image/jpeg' };
-export async function createObserverServer({ root, host = '127.0.0.1', port = 8791, recordingLimit = RECORDING_LIMIT,nativePoses=false,nativeSnapshot=null } = {}) {
+export async function createObserverServer({ root, host = '127.0.0.1', port = 8791, recordingLimit = RECORDING_LIMIT,nativePoses=false,nativeSnapshot=null,calibration=null,stationRoot } = {}) {
   if (!Number.isSafeInteger(recordingLimit) || recordingLimit < 4 || recordingLimit > RECORDING_LIMIT) throw new Error('Invalid recording limit');
   if (!loopback(host)) throw new Error('Observer server must bind loopback');
   const base = await realpath(root ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..'));
+  const station = createStationProfiles(stationRoot ?? path.join(base,'output/camera-debug/station'), () => calibration?.read() ?? null);
   let cache = new WireCache(), publisher = null, session = null, latest = null;
   let tape = [], tapeBytes = 4, recordingFull = false;
   const viewers = new Map();
@@ -60,6 +65,9 @@ export async function createObserverServer({ root, host = '127.0.0.1', port = 87
     }
   }});
   if(nativeBridge)nativeScene=await createNativeSceneBridge({port:nativePoses.scenePort??nativeBridge.port+1,token:nativeBridge.token,initialSnapshot:nativeSnapshot,onFrame:()=>{for(const [ws,peer] of poseViewers)pumpPose(ws,peer);}});
+  const controllerFrames=createControllerFramePairer({calibration,nativeBridge,videoUrl:'ws://127.0.0.1:19004',cameraDebugRoot:path.resolve(base,'../../camera-debug/moto-seg')});
+  const initialCapture=calibration?.read?.();
+  if(controllerTargetCount(initialCapture)!==null&&initialCapture.controllerSamples.length===0)controllerFrames.arm();
   function sameOrigin(req) {
     if (!req.headers.origin) return true; // Native/local clients do not send Origin.
     try { const origin = new URL(req.headers.origin); return ['http:', 'https:'].includes(origin.protocol) && loopback(origin.hostname) && origin.host === req.headers.host; } catch { return false; }
@@ -69,7 +77,40 @@ export async function createObserverServer({ root, host = '127.0.0.1', port = 87
       if (!loopback(new URL(`http://${req.headers.host}`).hostname) || !sameOrigin(req)) { res.writeHead(403).end('Forbidden origin'); return; }
       const url = new URL(req.url, `http://${req.headers.host}`);
       if (url.pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+      if (url.pathname === '/api/station-camera') {
+        const headers = {'Content-Type':'application/json','Cache-Control':'no-store'};
+        if (req.headers['sec-fetch-site'] && !['same-origin','none'].includes(req.headers['sec-fetch-site'])) {
+          res.writeHead(403,headers).end(JSON.stringify({error:'Forbidden origin'})); return;
+        }
+        if (!['GET','HEAD','POST'].includes(req.method)) {res.writeHead(405,{Allow:'GET, HEAD, POST'}).end();return;}
+        const feed = url.searchParams.get('feed');
+        if (!STATION_FEEDS.includes(feed)) {res.writeHead(400,headers).end(JSON.stringify({error:'Unknown camera feed'}));return;}
+        try {
+          const pose = req.method === 'POST' ? await station.save(feed,await readStationPoseBody(req)) : await station.pose(feed);
+          res.writeHead(200,headers).end(JSON.stringify({pose}));
+        } catch (error) {
+          const code = error.status ?? 500;
+          if (code === 413) headers.Connection = 'close';
+          res.writeHead(code,headers).end(JSON.stringify({error:code === 500 ? 'Station profile unavailable' : error.message}));
+        }
+        return;
+      }
       if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405).end(); return; }
+      if(url.pathname==='/api/calibration'){
+        const storedCapture = await station.floor();
+        res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify({enabled:!!calibration,capture:calibration?.read()??null,storedCapture}));return;
+      }
+      if(url.pathname==='/api/controller-frames/arm'){
+        const result=controllerFrames.arm();res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(result));return;
+      }
+      const controllerFrame=url.pathname.match(/^\/api\/controller-frames\/(\d+)$/);
+      if(controllerFrame){
+        const index=Number(controllerFrame[1]);
+        if(index>=MAX_CONTROLLER_TARGET_COUNT||!Number.isSafeInteger(index)){res.writeHead(400,{'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify({error:`Measurement index must be 0 through ${MAX_CONTROLLER_TARGET_COUNT-1}`,retry:false}));return;}
+        const result=await controllerFrames.pair({index,run:url.searchParams.get('run'),session:url.searchParams.get('session')});
+        if(result.status!==200){res.writeHead(result.status,{'Content-Type':'application/json','Cache-Control':'no-store','Retry-After':result.retry?'0.2':'0'}).end(JSON.stringify({error:result.error,retry:result.retry}));return;}
+        res.writeHead(200,{'Content-Type':'image/jpeg','Content-Length':result.bytes.length,'Cache-Control':'no-store','X-Camera-Id':result.cameraId,'X-Pair-Delta-Ms':String(result.deltaMs)}).end(req.method==='HEAD'?undefined:result.bytes);return;
+      }
       if (url.pathname === '/api/scene') { res.writeHead(200, {'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(nativeScene?{...nativeScene.status(),egress}:{enabled:false})); return; }
       if (url.pathname === '/api/status') { res.writeHead(200, {'Content-Type':'application/json', 'Cache-Control':'no-store'}).end(JSON.stringify(status())); return; }
       if(url.pathname==='/api/native'){
@@ -154,11 +195,11 @@ export async function createObserverServer({ root, host = '127.0.0.1', port = 87
   });
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, host, resolve); });
   const address = server.address(), url = `http://${host.includes(':') ? `[${host}]` : host}:${address.port}`;
-  return { server, url,nativeBridge, close:async () => { for (const ws of wss.clients) ws.terminate(); await new Promise(resolve => wss.close(resolve));if(nativeScene)await nativeScene.close();if(nativeBridge)await nativeBridge.close(); await new Promise((resolve,reject) => server.close(error => error ? reject(error) : resolve())); } };
+  return { server, url,nativeBridge, close:async () => { controllerFrames.close();calibration?.close();for (const ws of wss.clients) ws.terminate(); await new Promise(resolve => wss.close(resolve));if(nativeScene)await nativeScene.close();if(nativeBridge)await nativeBridge.close(); await new Promise((resolve,reject) => server.close(error => error ? reject(error) : resolve())); } };
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const nativeSnapshot=process.env.OBSERVER_SNAPSHOT?decodePacket(new Uint8Array(await readFile(process.env.OBSERVER_SNAPSHOT))):null;
-  const observer = await createObserverServer({root:process.argv[2],nativeSnapshot, port:Number(process.env.PORT ?? 8791),nativePoses:{port:Number(process.env.OBSERVER_UDP_PORT??8792),token:process.env.OBSERVER_TOKEN}});
+  const observer = await createObserverServer({root:process.argv[2],nativeSnapshot,stationRoot:process.env.OBSERVER_STATION_ROOT,calibration:process.env.OBSERVER_CALIBRATION_ADB?followCalibration({adb:process.env.OBSERVER_CALIBRATION_ADB,port:process.env.ANDROID_ADB_SERVER_PORT,serial:process.env.ANDROID_SERIAL}):null, port:Number(process.env.PORT ?? 8791),nativePoses:{port:Number(process.env.OBSERVER_UDP_PORT??8792),token:process.env.OBSERVER_TOKEN}});
   console.log(`Scene observer: ${observer.url}`);
   for (const signal of ['SIGINT','SIGTERM']) process.once(signal, async () => { await observer.close(); process.exit(0); });
 }

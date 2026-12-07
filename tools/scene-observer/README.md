@@ -1,5 +1,30 @@
 # Generic scene observer — native Quest to Rust/WASM
 
+## Calibrate a physical camera
+
+Start the local receiver with `OBSERVER_CALIBRATION_ADB` set to the absolute adb executable and `ANDROID_SERIAL` set to the headset transport. Set `ANDROID_ADB_SERVER_PORT` when using a nondefault adb server. Open the dashboard’s **Kalibrace** link on the same Mac as the Canon MJPEG input (`http://127.0.0.1:8898/live`). Each game can publish the same revisioned `NEON_CAL` world-space samples. The camera fit and viewer projection operate independently of Neon geometry.
+
+Hold right B for 1.2 seconds until the controller vibrates. The diagnostics panel opens automatically. A short B press toggles the panel. Release B, then aim the right controller at the same physical landmark at each corner (for example, the intersection of the tape centrelines) and press the trigger to save the floor intersection. Corners 1–2 are the forward edge. Continue around the perimeter. The four-corner mean centres the arena and the outward edge normal sets forward. Saved marks stay in the XR floor reference. The optional elevated check uses an 8 cm grip-space −Z tip. Click the same four physical points in the camera image. The points can form an irregular convex quadrilateral. Keep the camera and its zoom fixed.
+
+For mobile/controller registration, use the saved floor and its four marked points in the mobile image. Hold right B in the aligned arena to enter the guided passthrough test. Touch each numbered target with the tracked right grip, pause and press the trigger. Keep the phone fixed and the handle visible. New runs guide you through eight targets, ending with a forward reach. Open the mobile controller calibration panel after confirming all targets and click the same grip centre in each captured still. The last sample is held out to check the fit from the floor and earlier samples. Existing five-target runs use the same flow. The receiver pairs Quest and phone capture timestamps. Retake the controller series if a still is missing. The camera is overwritten only after its independent check passes.
+
+For hand-height registration, keep the same physical phone position. In camera calibration, enter the measured height of a visible mark on a vertical rod. Use the delayed still to click that mark above corners 1, 3 and 2, in that order. The first two elevated positions refine the camera together with the four floor points. The mark above corner 2 is held out to test the result. A failed spatial fit leaves the active calibration untouched. The pose in the current Quest tracking space must also be aligned before comparing the sword grip.
+
+The fit assumes centered square pixels and a planar floor. Measure the horizontal field of view if automatic fitting reports ambiguity. To check height independently, sample and click a fifth point above the floor within 30 seconds. Save, select **Canon** in the dashboard, and use the video overlay to check registration. Repeat the camera fit after moving or zooming the Canon. The headset stores the completed floor in app-private storage. After an app restart, hold right B to measure four corners (front left, front right, back right, back left). To realign the saved floor instead, hold the left trigger before holding right B, then point to the original corners 1 and 2. Camera clicks and the saved pose are local to this browser and origin. Disconnecting or recentering preserves them.
+
+On the capture Mac, the **Osoba** layer uses a transparent PNG feed on loopback port 8899. The calibrated view starts with the person visible and raw Canon video at zero opacity. With a calibrated camera and a current headset pose, the observer draws the person against the scene depth using an upright plane through the tracked head. Opaque geometry can cross that plane partway along a blade. The RGB camera provides a silhouette; individual arms and hands have no measured depth. On tracking loss the cutout stays in front. The raw Canon slider is an independent alignment aid; set it to zero to see the composited game view. The camera service supplies the newest completed matte via `/frame?after=<sequence>` and keeps `/person` available for compatible viewers.
+
+To rebuild with macOS developer tools from the repository root:
+
+```sh
+mkdir -p output/camera-debug
+clang -fobjc-arc -dynamiclib tools/scene-observer/person-alpha/vision.m -framework Vision -framework Foundation -framework CoreVideo -install_name @rpath/libcanonvision.dylib -o output/camera-debug/libcanonvision.dylib
+CANON_VISION_DIR="$PWD/output/camera-debug" cargo build --release --manifest-path tools/scene-observer/person-alpha/Cargo.toml --target-dir output/camera-debug/alpha-build
+cp output/camera-debug/alpha-build/release/observer-person-alpha output/camera-debug/person-alpha
+python3 tools/scene-observer/person-feed.py
+```
+
+
 ## Short LAN addresses
 
 The viewer gateway provides `/observer` and `/stream`, with a shared landing
