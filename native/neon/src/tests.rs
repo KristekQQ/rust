@@ -352,6 +352,55 @@ fn pinky_letters_rise_in_world_space_and_separate_at_eye_level() {
 }
 
 #[test]
+fn pinky_rewards_a_crouched_player_stroking_the_visible_cheek_with_fingers() {
+    let (mut scene, content) = load();
+    let mut game = Game::new(&mut scene, &content, None).unwrap();
+    game.start(&mut scene).unwrap();
+    game.cue_index = usize::MAX;
+    let cat = game.ref_id("stealthCat").unwrap();
+    assert!(scene.trigger_sprite(cat));
+    scene.update(7.);
+    let origin = scene.objects()[&cat].transform.position;
+    let eye = origin + Vec3::new(0., 0.42, 0.8);
+    let mut input = frame();
+    input.dt = 1. / 90.;
+    input.head = Some(Mat4::from_translation(eye));
+    let mouth = scene.pet_mouth_position(cat, eye).unwrap();
+    let towards_cat = glam::Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+    for (offset, frames) in [(0.48, 160), (0.32, 150)] {
+        for step in 0..frames {
+            let stroke = 0.035 * (step as f32 * 0.12).sin();
+            input.hands[1] = Some(Mat4::from_rotation_translation(
+                towards_cat,
+                mouth + Vec3::new(offset, stroke, 0.),
+            ));
+            scene.update(input.dt);
+            game.tick(&mut scene, input).unwrap();
+            if step == 30 {
+                assert!(
+                    game.state()["pettingHands"][1].as_bool().unwrap(),
+                    "visible palm while reaching"
+                );
+            }
+        }
+        assert_eq!(scene.pet_praise(cat).is_some(), offset < 0.4);
+    }
+    input.hands = [None; 2];
+    for _ in 0..1600 {
+        scene.update(input.dt);
+        game.tick(&mut scene, input).unwrap();
+        if scene
+            .pet_drink_carrier(Some(eye))
+            .is_some_and(|c| c.available)
+        {
+            assert!(game.state()["xpDrinkActive"].as_bool().unwrap());
+            return;
+        }
+    }
+    panic!("Pinky did not return to offer the earned can");
+}
+
+#[test]
 fn pinky_repeats_words_with_each_meow_then_praises_once() {
     let (mut scene, content) = load();
     let mut game = Game::new(&mut scene, &content, None).unwrap();

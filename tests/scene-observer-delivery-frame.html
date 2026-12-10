@@ -1,4 +1,6 @@
 <!doctype html><style>html,body{margin:0;width:100%;height:100%;overflow:hidden}canvas{display:block;width:100%;height:100%}</style><canvas id="gpu-canvas" width="640" height="480"></canvas><div id="veil">Loading</div><div id="caption"></div>
+<!-- The viewer updates this element when choosing its initial camera. -->
+<svg id="floor-guide" style="display:none" xmlns="http://www.w3.org/2000/svg"><g><polyline/><polyline/></g></svg>
 <script type="module">
 import {capturePixels} from './pixels.js';
 import {encodePacket} from '../tools/scene-observer/protocol.mjs';

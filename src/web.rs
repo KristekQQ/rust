@@ -2847,9 +2847,9 @@ pub fn xr_update_controller(hand: usize, matrix: &[f32], pressed: bool) -> Resul
                 dt,
                 !round_finished,
             )?;
-            scene.interact_sprites(
+            scene.interact_sprite_grips(
                 player.head().map(|head| head.matrix.w_axis.truncate()),
-                [0, 1].map(|hand| player.hand(hand).map(|grip| grip.matrix.w_axis.truncate())),
+                [0, 1].map(|hand| player.hand(hand).map(|grip| grip.matrix)),
             );
             Ok::<_, String>(report)
         })?;

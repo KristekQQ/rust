@@ -97,6 +97,25 @@ fn segment_distance_squared(p: Vec3, a: Vec3, b: Vec3) -> f32 {
     let t = ((p - a).dot(ab) / ab.length_squared().max(1e-12)).clamp(0., 1.);
     p.distance_squared(a + ab * t)
 }
+// A tracked hand spans the grip and the fingers of the displayed petting mesh.
+fn hand_segment_distance_squared([wrist, tip]: [Vec3; 2], a: Vec3, b: Vec3) -> f32 {
+    let hand = tip - wrist;
+    let edge = b - a;
+    let normal = hand.cross(edge);
+    let n2 = normal.length_squared();
+    if n2 > 1e-12 {
+        let between = a - wrist;
+        let t = between.cross(edge).dot(normal) / n2;
+        let u = between.cross(hand).dot(normal) / n2;
+        if (0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u) {
+            return (wrist + hand * t).distance_squared(a + edge * u);
+        }
+    }
+    segment_distance_squared(wrist, a, b)
+        .min(segment_distance_squared(tip, a, b))
+        .min(segment_distance_squared(a, wrist, tip))
+        .min(segment_distance_squared(b, wrist, tip))
+}
 /// Closest distance to the finite blade sweep, including degenerate stationary edges.
 fn sweep_triangle_distance_squared(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> f32 {
     let n = (b - a).cross(c - a);
@@ -610,6 +629,24 @@ fn pet_mouth_basis(
         + facing.cross(right) * (local.y * scale.y.abs())
         + facing * depth;
     (muzzle, right, facing)
+}
+
+fn pet_contact_points(
+    transform: &crate::scene::Transform,
+    visual: SpriteVisual,
+    viewer: Vec3,
+) -> [Vec3; 3] {
+    let (mouth, right, facing) = pet_mouth_basis(transform, visual, Some(viewer));
+    let up = facing.cross(right) * transform.scale.y.abs();
+    let back = transform.position + up * 0.22;
+    let head = transform.position + up * 0.55;
+    // The muzzle offsets are calibrated for Pinky's directional and overhead art.
+    let mouth = if visual.directional_view.is_some() && visual.elevated_view.is_some() {
+        mouth
+    } else {
+        head
+    };
+    [back, head, mouth]
 }
 
 impl SpriteController {
@@ -1172,16 +1209,17 @@ impl SceneManager {
     /// Cheap opt-in contact with the billboard head; no physics, haptics or audio.
     /// The viewer must be the shared head position, never an individual XR eye.
     pub fn pet_sprite(&mut self, id: u32, contact: Vec3, viewer: Vec3) -> bool {
-        self.pet_sprite_contact(id, contact, viewer, None)
+        self.pet_sprite_contact(id, [contact; 2], viewer, None)
     }
     fn pet_sprite_contact(
         &mut self,
         id: u32,
-        contact: Vec3,
+        contact: [Vec3; 2],
         viewer: Vec3,
         hand: Option<usize>,
     ) -> bool {
-        if self.is_render_mirror() || !contact.is_finite() || !viewer.is_finite() {
+        if self.is_render_mirror() || !contact.iter().all(|p| p.is_finite()) || !viewer.is_finite()
+        {
             return false;
         }
         let Some(sprite) = self.sprites.get(&id) else {
@@ -1208,59 +1246,14 @@ impl SceneManager {
         let Some(object) = self.objects.get(&id) else {
             return false;
         };
-        if !object.sprite.is_some_and(|visual| visual.visible) {
+        let Some(visual) = object.sprite.filter(|visual| visual.visible) else {
             return false;
-        }
-        // Match the shader basis, including elevated artwork and vertical-pole fallback.
-        let delta = viewer - object.transform.position;
-        let distance = delta.length();
-        let facing = if distance > 0.00001 && distance.is_finite() {
-            delta / distance
-        } else {
-            Vec3::Z
         };
-        let horizontal = Vec3::new(facing.z, 0., -facing.x);
-        let horizontal_length = horizontal.length();
-        let mut right = if horizontal_length > 0.00001 {
-            horizontal / horizontal_length
-        } else {
-            Vec3::X
-        };
-        // Idle top artwork uses the authored arrival heading, matching rendering.
-        if object.sprite.is_some_and(|visual| {
-            visual
-                .directional_view
-                .is_some_and(|directional| visual.frame >= directional.frames)
-                && visual.elevated_view.is_some_and(|view| {
-                    view.elevation > 0. && view.selected(facing.y.clamp(-1., 1.).asin())
-                })
-        }) {
-            let yaw = object.transform.rotation.y;
-            right = Vec3::new(yaw.cos(), 0., -yaw.sin());
-        }
-        let facing = if let Some(view) = object.sprite.and_then(|v| v.elevated_view) {
-            let elevation = facing.y.clamp(-1., 1.).asin();
-            let pitch = view.viewer_pitch(elevation);
-            let forward = right.cross(Vec3::Y);
-            forward * pitch.cos() + Vec3::Y * pitch.sin()
-        } else {
-            facing
-        };
-        if object
-            .sprite
-            .and_then(|v| v.elevated_view)
-            .is_some_and(|view| {
-                view.elevation < 0.
-                    && view.selected((delta.y / distance.max(0.00001)).clamp(-1., 1.).asin())
-            })
+        let [back, head, mouth] = pet_contact_points(&object.transform, visual, viewer);
+        let radius_sq = 0.25 * 0.25;
+        if hand_segment_distance_squared(contact, back, head) > radius_sq
+            && hand_segment_distance_squared(contact, head, mouth) > radius_sq
         {
-            let yaw = object.transform.rotation.y;
-            right = underside_right(facing, Vec3::new(yaw.sin(), 0., yaw.cos()));
-        }
-        let up = facing.cross(right);
-        let head = object.transform.position + up * (0.55 * object.transform.scale.y.abs());
-        let back = object.transform.position + up * (0.22 * object.transform.scale.y.abs());
-        if segment_distance_squared(contact, back, head) > 0.25 * 0.25 {
             return false;
         }
         let sprite = self.sprites.get_mut(&id).unwrap();
@@ -1335,65 +1328,33 @@ impl SceneManager {
             let Some(object) = self.objects.get(id) else {
                 return false;
             };
-            if !object.sprite.is_some_and(|visual| visual.visible) {
+            let Some(visual) = object.sprite.filter(|visual| visual.visible) else {
                 return false;
-            }
-            let facing = (viewer - object.transform.position).normalize_or_zero();
-            let mut right = Vec3::new(facing.z, 0., -facing.x).normalize_or_zero();
-            if right.length_squared() < 0.5 {
-                right = Vec3::X;
-            }
-            if object.sprite.is_some_and(|visual| {
-                visual
-                    .directional_view
-                    .is_some_and(|directional| visual.frame >= directional.frames)
-                    && visual.elevated_view.is_some_and(|view| {
-                        view.elevation > 0. && view.selected(facing.y.clamp(-1., 1.).asin())
-                    })
-            }) {
-                let yaw = object.transform.rotation.y;
-                right = Vec3::new(yaw.cos(), 0., -yaw.sin());
-            }
-            let facing = if let Some(view) = object.sprite.and_then(|v| v.elevated_view) {
-                let pitch = view.viewer_pitch(facing.y.clamp(-1., 1.).asin());
-                right.cross(Vec3::Y) * pitch.cos() + Vec3::Y * pitch.sin()
-            } else {
-                facing
             };
-            if object
-                .sprite
-                .and_then(|v| v.elevated_view)
-                .is_some_and(|view| {
-                    view.elevation < 0.
-                        && view.selected(
-                            ((viewer - object.transform.position).normalize_or_zero().y)
-                                .clamp(-1., 1.)
-                                .asin(),
-                        )
-                })
-            {
-                let yaw = object.transform.rotation.y;
-                right = underside_right(facing, Vec3::new(yaw.sin(), 0., yaw.cos()));
-            }
-            let up = facing.cross(right);
-            let target = object.transform.position + up * (0.55 * object.transform.scale.y.abs());
-            let back = object.transform.position + up * (0.22 * object.transform.scale.y.abs());
+            let [back, target, mouth] = pet_contact_points(&object.transform, visual, viewer);
             let gaze = ((target + back) * 0.5 - viewer)
                 .normalize_or_zero()
                 .dot(forward);
             // Reveal the palm while reaching, before the grip enters the smaller
             // physical pet-contact radius. A broad exit threshold prevents flicker.
             segment_distance_squared(grip, back, target)
+                .min(segment_distance_squared(grip, target, mouth))
                 <= if held { 0.75 * 0.75 } else { 0.60 * 0.60 }
                 && gaze >= if held { 0.65 } else { 0.8 }
         })
     }
     /// Test only explicitly pettable sprites against a tracked world-space grip.
     pub fn pet_sprites(&mut self, contact: Vec3, viewer: Vec3) -> usize {
-        self.pet_sprites_contact(contact, viewer, None)
+        self.pet_sprites_contact([contact; 2], viewer, None)
     }
-    fn pet_sprites_contact(&mut self, contact: Vec3, viewer: Vec3, hand: Option<usize>) -> usize {
-        if self.is_render_mirror() || !contact.is_finite() || !viewer.is_finite() {
+    fn pet_sprites_contact(
+        &mut self,
+        contact: [Vec3; 2],
+        viewer: Vec3,
+        hand: Option<usize>,
+    ) -> usize {
+        if self.is_render_mirror() || !contact.iter().all(|p| p.is_finite()) || !viewer.is_finite()
+        {
             return 0;
         }
         // No allocation while all pettable sprites are hidden or travelling.
@@ -1425,11 +1386,34 @@ impl SceneManager {
     /// Submit tracking once or more per frame; all visit timers advance only in update.
     /// Missing tracking cannot be interpreted as standing up or withdrawing hands.
     pub fn interact_sprites(&mut self, viewer: Option<Vec3>, hands: [Option<Vec3>; 2]) -> usize {
+        self.interact_pet_hands(viewer, hands.map(|p| p.map(|v| [v; 2])))
+    }
+
+    pub fn interact_sprite_grips(
+        &mut self,
+        viewer: Option<Vec3>,
+        grips: [Option<glam::Mat4>; 2],
+    ) -> usize {
+        self.interact_pet_hands(
+            viewer,
+            grips.map(|grip| {
+                grip.filter(|pose| crate::xr_input::valid_pose(*pose))
+                    .map(|pose| {
+                        [
+                            pose.w_axis.truncate(),
+                            pose.transform_point3(Vec3::new(0., 0., -0.124)),
+                        ]
+                    })
+            }),
+        )
+    }
+
+    fn interact_pet_hands(&mut self, viewer: Option<Vec3>, hands: [Option<[Vec3; 2]>; 2]) -> usize {
         if self.is_render_mirror() {
             return 0;
         }
         let viewer = viewer.filter(|v| v.is_finite());
-        let hands = hands.map(|hand| hand.filter(|v| v.is_finite()));
+        let hands = hands.map(|hand| hand.filter(|segment| segment.iter().all(|p| p.is_finite())));
         for sprite in self.sprites.values_mut() {
             sprite.gift_viewer_y = viewer.map(|head| head.y);
             if let Some(visit) = sprite.pet_visit.as_mut() {

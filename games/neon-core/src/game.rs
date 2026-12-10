@@ -299,13 +299,9 @@ impl Game {
                 && self.round.is_some_and(|r| !r.finished()),
         );
         // Pose submission does not advance timers, including when tracking is lost.
-        scene.interact_sprites(
+        scene.interact_sprite_grips(
             input.head.map(|head| head.w_axis.truncate()),
-            [0, 1].map(|i| {
-                input.hands[i]
-                    .filter(|_| self.xp_drink.held_hand() != Some(i))
-                    .map(|pose| pose.w_axis.truncate())
-            }),
+            [0, 1].map(|i| input.hands[i].filter(|_| self.xp_drink.held_hand() != Some(i))),
         );
         if !input.dt.is_finite() || input.dt <= 0. || input.head.is_none() {
             self.reset_tracking(scene);

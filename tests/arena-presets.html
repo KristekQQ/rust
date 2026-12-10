@@ -7,19 +7,26 @@ const frame=document.getElementById('arena'),result=document.getElementById('res
 const original=localStorage.getItem(ARENA_STORAGE_KEY);
 const assert=(condition,label)=>{if(!condition)throw new Error(label);const item=document.createElement('li');item.textContent='PASS '+label;checks.append(item);};
 const until=async predicate=>{const end=performance.now()+20000;while(!predicate()){if(performance.now()>end)throw new Error('Timed out waiting for arena');await new Promise(resolve=>setTimeout(resolve,30));}};
+const loadArena=async navigate=>{
+    const loaded=new Promise(resolve=>frame.addEventListener('load',resolve,{once:true}));
+    navigate();
+    await loaded;
+    const tools=await frame.contentWindow.arenaReady;
+    if(!tools||tools!==frame.contentWindow.arenaTools)throw new Error('Arena tools unavailable after startup');
+    return tools;
+};
 try{
     localStorage.removeItem(ARENA_STORAGE_KEY);
-    const url=new URL('../examples/neon-arena/legacy.html?backend=webgl',location.href);frame.src=url.href;
-    await until(()=>frame.contentWindow?.arenaTools);
-    let tools=frame.contentWindow.arenaTools;
+    const url=new URL('../examples/neon-arena/legacy.html?backend=webgl',location.href);
+    let tools=await loadArena(()=>{frame.src=url.href;});
     document.documentElement.dataset.rendererBackend=frame.contentDocument.documentElement.dataset.rendererBackend;
     assert(tools.config.count===10&&tools.config.curve===.2,'repository JSON initializes accepted curved scene');
     const changed={count:6,fruitScale:.045,width:.62,curve:.12,lift:.4,gravity:1,lifetime:3};
     assert(tools.call('arena_configure',changed).saved,'tool change automatically writes browser localStorage');
     assert(tools.call('arena_export').name.includes('Lexi'),'preset retains its human name');
-    const old=tools;frame.contentWindow.location.reload();
-    await until(()=>frame.contentWindow?.arenaTools&&frame.contentWindow.arenaTools!==old);
-    tools=frame.contentWindow.arenaTools;
+    const old=tools;
+    tools=await loadArena(()=>frame.contentWindow.location.reload());
+    assert(tools!==old,'reload creates new arena tools');
     assert(tools.config.count===6&&tools.config.fruitScale===.045&&tools.config.curve===.12&&tools.config.lift===.4,'real page reload restores layout size and motion');
     assert(!tools.call('arena_state').launching,'restoring settings does not start a round');
     const input=frame.contentDocument.querySelector('[name=curve]');

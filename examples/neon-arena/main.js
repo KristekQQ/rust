@@ -24,6 +24,8 @@ let enableGlow=parameters.get('glow')!=='0';
 const revision=ARENA_REVISION;
 let solidFruit=true;
 export const engine = await initEngine(canvas, {backend,profiling:parameters.get('profile')==='1'});
+// Capture the authored gallery before ambient birds add shared mesh instances.
+if(parameters.get('verifyStaticGallery')==='1')engine.set_simulation_paused(true);
 const scoreboardStatus = document.createElement('p');
 scoreboardStatus.id = 'scoreboard-status';
 scoreboardStatus.setAttribute('role', 'status');

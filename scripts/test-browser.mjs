@@ -107,7 +107,7 @@ const suites = [
     ...['texture','normal'].map(floor=>({name:'neon-floor-'+floor,path:'tests/neon-floor.html?floor='+floor,status:'#result'})),
     { name: 'neon-arena', path: 'examples/neon-arena/?verify=1', status: '#result', softwareTimeoutMs:600000 },
     { name: 'neon-arena-xr', path: 'tests/neon-arena-xr.html', status: '#result', backends:['webgl'], xrReport:true, softwareTimeoutMs:1800000 },
-    { name: 'neon-arena-legacy', path: 'examples/neon-arena/legacy.html', status: '#result', button: '#verify', softwareTimeoutMs:600000 },
+    { name: 'neon-arena-legacy', path: 'examples/neon-arena/legacy.html?verifyStaticGallery=1', status: '#result', button: '#verify', softwareTimeoutMs:600000 },
     {name:'xr-scene-foveation',path:'tests/xr-scene-foveation.html',status:'#result',backends:['webgl'],xrReport:true},
     {name:'xr-scene-foveation-asymmetric',path:'tests/xr-scene-foveation.html?asymmetric=1',status:'#result',backends:['webgl'],xrReport:true},
     {name:'xr-gl-presentation',path:'tests/xr-gl-presentation.html',status:'#result',backends:['webgl'],xrReport:true},
