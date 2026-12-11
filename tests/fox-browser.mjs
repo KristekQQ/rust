@@ -150,13 +150,51 @@ export async function verifyFox(page, verifyHud) {
         await waitGameState(true, 'Click enters fullscreen and pointer lock');
         await delay(120);
     };
-    await enterGame();
+    // Pointer lock can deliver a native cursor repositioning even when CDP
+    // only sends button events. Record the first transition for CI failures.
+    const entryProbe = await page.evaluateHandle(() => {
+        const events = [];
+        const listeners = new AbortController();
+        const record = event => {
+            if (events.length === 24) return;
+            const mouse = event instanceof MouseEvent;
+            events.push({
+                type: event.type,
+                at: event.timeStamp,
+                target: event.target?.id,
+                trusted: event.isTrusted,
+                locked: !!document.pointerLockElement,
+                fullscreen: !!document.fullscreenElement,
+                ...(mouse ? {
+                    client: [event.clientX, event.clientY],
+                    screen: [event.screenX, event.screenY],
+                    movement: [event.movementX, event.movementY],
+                    buttons: event.buttons,
+                } : {}),
+            });
+        };
+        for (const type of ['mousemove', 'pointerdown', 'pointerup', 'click', 'pointerlockchange', 'fullscreenchange']) {
+            window.addEventListener(type, record, {capture:true, signal:listeners.signal});
+        }
+        return {events, stop: () => listeners.abort()};
+    });
+    const { initialCamera, entryEvents } = await (async () => {
+        try {
+            await enterGame();
+            return await entryProbe.evaluate(async probe => ({
+                initialCamera: (await import('./main.js')).engine.cameraViewState(),
+                entryEvents: probe.events,
+            }));
+        } finally {
+            await entryProbe.evaluate(probe => probe.stop());
+            await entryProbe.dispose();
+        }
+    })();
     const box = await canvas.boundingBox();
     const spawn = await read();
     assert(spawn.clip === 'Survey' && !spawn.moving && spawn.grounded, 'Fox starts idle on solid ground');
-    const initialCamera = await page.evaluate(async () => (await import('./main.js')).engine.cameraViewState());
     assert(Math.abs(initialCamera.position[0] - spawn.position[0]) < .001 && initialCamera.position[2] < spawn.position[2],
-        `Entry cursor movement preserves the initial forward direction: ${JSON.stringify({spawn,initialCamera})}`);
+        `Entry cursor movement preserves the initial forward direction: ${JSON.stringify({spawn,initialCamera,entryEvents})}`);
     // The first platform starts at z=2; the character's .8 half-depth makes
     // z=1.2 its contact plane. Sample actual stopped contact before comparing
     // continued held input: a RAF duration alone does not establish contact.
