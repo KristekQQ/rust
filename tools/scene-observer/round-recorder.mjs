@@ -1,18 +1,25 @@
 import {AudioMixer} from '../../js/audio.js';
-export function installRoundRecorder(canvas,controls) {
+export function installRoundRecorder(canvas,controls,{allowStandby=false}={}) {
   const button=document.createElement('button');
   button.className='button';button.textContent='Nahrát příští kolo';
   controls.append(button);
   let mode='off',mixer,stream,rec,prev,timer,tail,compositeReady=false,incomplete=false;
-  button.disabled=true;
+  button.disabled=!allowStandby;
+  let pendingStart=false;
+  function showArmed(){
+    const text=compositeReady?'● Čekám na Start · zrušit':'● Čekám na spojení · zrušit';
+    if(button.textContent!==text)button.textContent=text;
+    button.disabled=false;
+  }
   const post=async(path,body)=>{
     const r=await fetch('/api/round/'+path,{method:'POST',body,signal:AbortSignal.timeout(110000)});
     const data=await r.json();if(!r.ok)throw Error(data.error||'Chyba záznamu');return data;
   };
   function reset(text){
+    pendingStart=false;
     clearTimeout(timer);clearTimeout(tail);tail=null;
     stream?.getTracks().forEach(t=>t.stop());stream=null;
-    void mixer?.dispose();mixer=null;mode='off';button.textContent=text;button.disabled=!compositeReady;
+    void mixer?.dispose();mixer=null;mode='off';button.textContent=text;button.disabled=!allowStandby&&!compositeReady;
   }
   async function begin(test){
     incomplete=false;button.disabled=true;mode=test?'test':'running';
@@ -36,8 +43,10 @@ export function installRoundRecorder(canvas,controls) {
         const result=await post('end?id='+job.id+'&seq='+seq);
         if(failed)throw failed;
         if(test){
-          if(!compositeReady||incomplete)throw Error('Chybí živý výřez z iPhonu');
-          mode='armed';button.disabled=false;button.textContent='● Čekám na Start · zrušit';
+          // Standby tests the encoder and upload only. A real round still
+          // requires a synchronized camera and a new start from the game.
+          if(!allowStandby&&(!compositeReady||incomplete))throw Error('Chybí živý výřez z iPhonu');
+          mode='armed';showArmed();
           button.title='Zkušební video '+result.size;
         }else reset(incomplete?'Uloženo · zkontroluj výpadek nebo konec kola':'Uloženo · nahrát další kolo');
       }catch(e){reset('Chyba videa · '+e.message);}
@@ -47,7 +56,7 @@ export function installRoundRecorder(canvas,controls) {
   }
   button.onclick=async()=>{
     if(mode==='armed'){reset('Nahrát příští kolo');return;}
-    if(mode!=='off'||!compositeReady)return;
+    if(mode!=='off'||(!allowStandby&&!compositeReady))return;
     button.disabled=true;mode='loading';button.textContent='Připravuji záznam…';
     try{
       mixer=new AudioMixer();
@@ -61,19 +70,29 @@ export function installRoundRecorder(canvas,controls) {
   return (meta,ready)=>{
     compositeReady=ready;
     if(mode==='off'){
-      button.disabled=!ready;
-      button.title=ready?'':'Čekám na živou scénu a kalibrovaný výřez osoby z iPhonu';
+      button.disabled=!allowStandby&&!ready;
+      button.title=ready?'':allowStandby?'Připravit záznam před připojením brýlí a iPhonu':'Čekám na živou scénu a kalibrovaný výřez osoby z iPhonu';
     }
+    if(mode==='armed'&&allowStandby)showArmed();
     if(!ready){
-      if(mode==='armed')reset('Výřez není dostupný · zkusit znovu');
+      if(mode==='armed'&&!allowStandby)reset('Výřez není dostupný · zkusit znovu');
       // Keep the user's recording, but don't claim uninterrupted mixed reality.
       if(mode==='running'||mode==='test')incomplete=true;
     }
     if(!meta?.state||meta===prev)return;
     const s=meta.state,r=s.round,was=prev?.state;prev=meta;
-    if(compositeReady&&mode==='armed'&&r&&!r.finished&&r.remaining>r.duration-4&&
+    const starting=r&&!r.finished&&r.remaining>r.duration-4;
+    if(mode==='armed'&&starting&&
         (!was?.round||was.round.finished||was.audio?.epoch!==s.audio?.epoch||r.remaining>was.round.remaining+1)){
-      begin(false).catch(e=>reset('Chyba · '+e.message));
+      pendingStart=true;
+    }
+    // A missed camera frame at the start edge can recover during countdown.
+    if(mode==='armed'&&pendingStart){
+      if(!starting){reset('Start bez spojení · zkusit znovu');return;}
+      if(compositeReady){
+        pendingStart=false;
+        begin(false).catch(e=>reset('Chyba · '+e.message));
+      }
     }
     if(mode==='running'||mode==='test')mixer.ingest(s.audio);
     if(mode==='running'&&r?.finished&&!tail)tail=setTimeout(()=>{if(rec.state==='recording')rec.stop();},1800);

@@ -1035,6 +1035,16 @@ impl SceneManager {
         id
     }
     /// An ordinary scene object: app selects its transform and lifetime.
+    pub fn add_diagnostics_panel(
+        &mut self,
+        title: &str,
+        width: f32,
+        height: f32,
+    ) -> Result<u32, String> {
+        self.insert_info_panel(crate::info_panel::InfoPanel::diagnostics(
+            title, width, height,
+        )?)
+    }
     pub fn add_info_panel(&mut self, kind: &str, width: f32, height: f32) -> Result<u32, String> {
         let panel = crate::info_panel::InfoPanel::new(
             crate::info_panel::PanelKind::parse(kind)?,

@@ -621,6 +621,7 @@ pub struct SceneRenderer {
     passes: Vec<PassCache>,
     active_cache: usize,
     main_view_slot: u32,
+    main_volume: Option<wgpu::RenderBundle>,
     last_main_cache: usize,
     main_cache_hits: u64,
     main_cache_misses: u64,
@@ -783,6 +784,7 @@ impl SceneRenderer {
             passes,
             active_cache: 0,
             main_view_slot: 0,
+            main_volume: None,
             last_main_cache: 0,
             main_cache_hits: 0,
             main_cache_misses: 0,
@@ -2346,6 +2348,22 @@ impl SceneRenderer {
         self.effects = Some(effects);
         result
     }
+    /// Draw a depth-tested volume in the direct main color pass, between opaque and blended geometry.
+    pub fn render_view_with_volume(
+        &mut self,
+        view: RenderView,
+        target: &RenderTarget<'_>,
+        slot: u32,
+        volume: &wgpu::RenderBundle,
+    ) -> Result<wgpu::CommandBuffer, String> {
+        if target.material_mask || target.auxiliary.is_some() {
+            return Err("A direct color target is required for a volume bundle".into());
+        }
+        self.main_volume = Some(volume.clone());
+        let result = self.render_view_slot(view, target, slot);
+        self.main_volume = None;
+        result
+    }
     /// Static-only probe capture, independent from main/stereo visibility and overlays.
     pub fn render_environment(
         &mut self,
@@ -2779,6 +2797,14 @@ impl SceneRenderer {
             draws +=
                 self.gltf_gpu
                     .draw_prepared(&mut rp, &gltf_opaque, gltf_key, self.active_cache);
+            if !reflected && !target.material_mask && target.auxiliary.is_none() {
+                if let Some(volume) = &self.main_volume {
+                    rp.execute_bundles([volume]);
+                    rp.set_bind_group(0, &self.grid_bind_group, &[]);
+                    rp.set_bind_group(1, &effects.scene_group, &[]);
+                    draws += 1;
+                }
+            }
             if reflected || !target.material_mask {
                 draws += self.gltf_gpu.draw_prepared(
                     &mut rp,

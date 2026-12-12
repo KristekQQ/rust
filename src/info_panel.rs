@@ -47,6 +47,7 @@ pub struct InfoPanel {
     pub dirty: bool,
     pub(crate) revision: u64,
     pub(crate) font3d_bound: bool,
+    title: Option<String>,
     rows: Vec<(&'static str, String)>,
 }
 impl InfoPanel {
@@ -67,6 +68,7 @@ impl InfoPanel {
             dirty: true,
             revision,
             font3d_bound,
+            title: None,
             rows: Vec::new(),
         }
     }
@@ -115,8 +117,15 @@ impl InfoPanel {
             dirty: true,
             revision: 0,
             font3d_bound: false,
+            title: None,
             rows,
         })
+    }
+    pub(crate) fn diagnostics(title: &str, width: f32, height: f32) -> Result<Self, String> {
+        let mut panel = Self::new(PanelKind::Diagnostics, width, height)?;
+        panel.title = Some(title.to_owned());
+        panel.mesh = titled_geometry(panel.kind, width, height, &panel.rows, Some(title)).into();
+        Ok(panel)
     }
     pub fn numeric_text(value: &str, width: f32, height: f32) -> Result<Self, String> {
         if value.is_empty()
@@ -154,7 +163,14 @@ impl InfoPanel {
         if !self.font3d_bound {
             #[cfg(any(target_arch = "wasm32", feature = "native-render"))]
             let _scope = crate::render::profiler::cpu_scope("panel.geometry");
-            self.mesh = geometry(self.kind, self.width, self.height, &rows).into();
+            self.mesh = titled_geometry(
+                self.kind,
+                self.width,
+                self.height,
+                &rows,
+                self.title.as_deref(),
+            )
+            .into();
         }
         self.rows = rows;
         self.dirty = true;
@@ -254,6 +270,15 @@ fn text_geometry(title: &str, lines: &[String], width: f32, height: f32) -> Impo
 }
 /// Centered local XY plane, with padded aligned columns and larger score type.
 pub fn geometry(kind: PanelKind, width: f32, height: f32, rows: &[(&str, String)]) -> ImportedMesh {
+    titled_geometry(kind, width, height, rows, None)
+}
+fn titled_geometry(
+    kind: PanelKind,
+    width: f32,
+    height: f32,
+    rows: &[(&str, String)],
+    title: Option<&str>,
+) -> ImportedMesh {
     if matches!(
         kind,
         PanelKind::Countdown | PanelKind::Score | PanelKind::NumericText
@@ -366,7 +391,7 @@ pub fn geometry(kind: PanelKind, width: f32, height: f32, rows: &[(&str, String)
         PanelKind::Scene => "SCENA",
         PanelKind::Round => "SKORE",
         PanelKind::Restart => "DALSI KOLO",
-        PanelKind::Diagnostics => "VYKON",
+        PanelKind::Diagnostics => title.unwrap_or("VYKON"),
         PanelKind::Text
         | PanelKind::NumericText
         | PanelKind::Countdown
@@ -1025,7 +1050,14 @@ impl InfoPanel {
     pub(crate) fn set_font3d_bound(&mut self, bound: bool) {
         self.font3d_bound = bound;
         if !bound {
-            self.mesh = geometry(self.kind, self.width, self.height, &self.rows).into();
+            self.mesh = titled_geometry(
+                self.kind,
+                self.width,
+                self.height,
+                &self.rows,
+                self.title.as_deref(),
+            )
+            .into();
             self.dirty = true;
         }
     }

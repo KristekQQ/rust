@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="cs"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Apollo · Divácká kamera</title><link rel="stylesheet" href="/tools/scene-observer/observer.css">
+<style>
+canvas.iphone{position:fixed;inset:0;margin:auto;width:min(100vw,177.77778dvh);height:min(100dvh,56.25vw)}
+#iphone-info{position:fixed;right:14px;top:14px;padding:8px 10px;border:1px solid #354152;border-radius:6px;background:#101825e8;color:#e4edf7;font:12px system-ui}
+#sound{position:fixed;right:12px;bottom:12px;display:flex;gap:8px;align-items:center;padding:8px;background:#101522dd;color:white;border-radius:8px;font:13px sans-serif}
+#sound input{min-width:0;max-width:130px;flex:1}
+#iphone-info:not([hidden]){display:flex;flex-direction:column;gap:6px;z-index:3}
+#room-preview,#floor-guide{position:fixed;inset:0;margin:auto;pointer-events:none}
+#room-preview{height:min(100dvh,56.25vw);width:auto;display:none}
+#room-preview[src]{display:block}
+#floor-guide{width:min(100vw,177.77778dvh);height:min(100dvh,56.25vw);display:none}
+#sound,#caption{z-index:4}
+</style></head>
+<body class="view-body">
+<canvas id="gpu-canvas"></canvas>
+<svg id="floor-guide" aria-label="Uložený obrys herní plochy" viewBox="0 0 1280 720"><g fill="none" stroke-width="4" stroke-linejoin="round"><polyline stroke="#46edff"/><polyline stroke="#ffac46"/></g></svg>
+<output id="caption">Připojuji brýle…</output>
+<div id="sound"><button id="observer-sound" aria-pressed="false">Zapnout zvuk</button><input id="volume" type="range" min="0" max="100" value="100" aria-label="Hlasitost zvuku"></div>
+<details hidden id="telemetry"><summary>Podrobnosti přenosu</summary><dl><dt>Viewer FPS</dt><dd><span data-stat="fps">—</span></dd><dt>Frame time · p95</dt><dd><span data-stat="frame">—</span> ms</dd><dt>Quest update gap · p95</dt><dd><span data-stat="source">—</span> ms</dd><dt>Updates received</dt><dd><span data-stat="rx">—</span> Hz</dd><dt>Arrival gap · p95</dt><dd><span data-stat="gap">—</span> ms</dd><dt>Since last update</dt><dd><span data-stat="age">—</span> ms</dd><dt>Buffer depth · target 50 ms</dt><dd><span data-stat="buffer">—</span> ms</dd><dt>Prediction · max 80 ms</dt><dd><span data-stat="prediction">—</span> ms</dd><dt>Frames holding pose</dt><dd><span data-stat="hold">—</span>%</dd><dt>Skipped relay updates</dt><dd><span data-stat="skipped">—</span></dd><dt>Disconnects</dt><dd><span data-stat="reconnects">0</span></dd><dt>Relay round trip</dt><dd><span data-stat="ping">—</span> ms</dd><dt>State payload</dt><dd><span data-stat="bandwidth">—</span> KiB/s</dd></dl></details>
+<script type="importmap">{"scopes":{"/tools/scene-observer/round-recorder.mjs":{"/js/audio.js":"/examples/slot-birds-hunt/observer-round.js"}}}</script>
+<script type="module" src="/examples/slot-birds-hunt/observer-stats.js"></script>
+<script type="module" src="/examples/slot-birds-hunt/observer.js"></script>
+</body></html>

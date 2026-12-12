@@ -15867,6 +15867,7 @@ pub struct InfoPanel {
     pub dirty: bool,
     pub(crate) revision: u64,
     pub(crate) font3d_bound: bool,
+    title: Option<String>,
     rows: Vec<(&'static str, String)>,
 }
 impl InfoPanel {
@@ -15887,6 +15888,7 @@ impl InfoPanel {
             dirty: true,
             revision,
             font3d_bound,
+            title: None,
             rows: Vec::new(),
         }
     }
@@ -15935,8 +15937,15 @@ impl InfoPanel {
             dirty: true,
             revision: 0,
             font3d_bound: false,
+            title: None,
             rows,
         })
+    }
+    pub(crate) fn diagnostics(title: &str, width: f32, height: f32) -> Result<Self, String> {
+        let mut panel = Self::new(PanelKind::Diagnostics, width, height)?;
+        panel.title = Some(title.to_owned());
+        panel.mesh = titled_geometry(panel.kind, width, height, &panel.rows, Some(title)).into();
+        Ok(panel)
     }
     pub fn numeric_text(value: &str, width: f32, height: f32) -> Result<Self, String> {
         if value.is_empty()
@@ -15974,7 +15983,14 @@ impl InfoPanel {
         if !self.font3d_bound {
             #[cfg(any(target_arch = "wasm32", feature = "native-render"))]
             let _scope = crate::render::profiler::cpu_scope("panel.geometry");
-            self.mesh = geometry(self.kind, self.width, self.height, &rows).into();
+            self.mesh = titled_geometry(
+                self.kind,
+                self.width,
+                self.height,
+                &rows,
+                self.title.as_deref(),
+            )
+            .into();
         }
         self.rows = rows;
         self.dirty = true;
@@ -16074,6 +16090,15 @@ fn text_geometry(title: &str, lines: &[String], width: f32, height: f32) -> Impo
 }
 /// Centered local XY plane, with padded aligned columns and larger score type.
 pub fn geometry(kind: PanelKind, width: f32, height: f32, rows: &[(&str, String)]) -> ImportedMesh {
+    titled_geometry(kind, width, height, rows, None)
+}
+fn titled_geometry(
+    kind: PanelKind,
+    width: f32,
+    height: f32,
+    rows: &[(&str, String)],
+    title: Option<&str>,
+) -> ImportedMesh {
     if matches!(
         kind,
         PanelKind::Countdown | PanelKind::Score | PanelKind::NumericText
@@ -16186,7 +16211,7 @@ pub fn geometry(kind: PanelKind, width: f32, height: f32, rows: &[(&str, String)
         PanelKind::Scene => "SCENA",
         PanelKind::Round => "SKORE",
         PanelKind::Restart => "DALSI KOLO",
-        PanelKind::Diagnostics => "VYKON",
+        PanelKind::Diagnostics => title.unwrap_or("VYKON"),
         PanelKind::Text
         | PanelKind::NumericText
         | PanelKind::Countdown
@@ -16845,7 +16870,14 @@ impl InfoPanel {
     pub(crate) fn set_font3d_bound(&mut self, bound: bool) {
         self.font3d_bound = bound;
         if !bound {
-            self.mesh = geometry(self.kind, self.width, self.height, &self.rows).into();
+            self.mesh = titled_geometry(
+                self.kind,
+                self.width,
+                self.height,
+                &self.rows,
+                self.title.as_deref(),
+            )
+            .into();
             self.dirty = true;
         }
     }
@@ -34188,6 +34220,7 @@ pub struct SceneRenderer {
     passes: Vec<PassCache>,
     active_cache: usize,
     main_view_slot: u32,
+    main_volume: Option<wgpu::RenderBundle>,
     last_main_cache: usize,
     main_cache_hits: u64,
     main_cache_misses: u64,
@@ -34350,6 +34383,7 @@ impl SceneRenderer {
             passes,
             active_cache: 0,
             main_view_slot: 0,
+            main_volume: None,
             last_main_cache: 0,
             main_cache_hits: 0,
             main_cache_misses: 0,
@@ -35913,6 +35947,22 @@ impl SceneRenderer {
         self.effects = Some(effects);
         result
     }
+    /// Draw a depth-tested volume in the direct main color pass, between opaque and blended geometry.
+    pub fn render_view_with_volume(
+        &mut self,
+        view: RenderView,
+        target: &RenderTarget<'_>,
+        slot: u32,
+        volume: &wgpu::RenderBundle,
+    ) -> Result<wgpu::CommandBuffer, String> {
+        if target.material_mask || target.auxiliary.is_some() {
+            return Err("A direct color target is required for a volume bundle".into());
+        }
+        self.main_volume = Some(volume.clone());
+        let result = self.render_view_slot(view, target, slot);
+        self.main_volume = None;
+        result
+    }
     /// Static-only probe capture, independent from main/stereo visibility and overlays.
     pub fn render_environment(
         &mut self,
@@ -36346,6 +36396,14 @@ impl SceneRenderer {
             draws +=
                 self.gltf_gpu
                     .draw_prepared(&mut rp, &gltf_opaque, gltf_key, self.active_cache);
+            if !reflected && !target.material_mask && target.auxiliary.is_none() {
+                if let Some(volume) = &self.main_volume {
+                    rp.execute_bundles([volume]);
+                    rp.set_bind_group(0, &self.grid_bind_group, &[]);
+                    rp.set_bind_group(1, &effects.scene_group, &[]);
+                    draws += 1;
+                }
+            }
             if reflected || !target.material_mask {
                 draws += self.gltf_gpu.draw_prepared(
                     &mut rp,
@@ -47083,6 +47141,16 @@ impl SceneManager {
         id
     }
     /// An ordinary scene object: app selects its transform and lifetime.
+    pub fn add_diagnostics_panel(
+        &mut self,
+        title: &str,
+        width: f32,
+        height: f32,
+    ) -> Result<u32, String> {
+        self.insert_info_panel(crate::info_panel::InfoPanel::diagnostics(
+            title, width, height,
+        )?)
+    }
     pub fn add_info_panel(&mut self, kind: &str, width: f32, height: f32) -> Result<u32, String> {
         let panel = crate::info_panel::InfoPanel::new(
             crate::info_panel::PanelKind::parse(kind)?,

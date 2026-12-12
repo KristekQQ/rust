@@ -219,32 +219,25 @@ impl RoomMarkers {
         title[8] += guide.index as u8;
         title[10] = b'0' + guide.total as u8;
         self.panel_label(&title, panel, text_x, 0.235, AMBER);
-        if let Some(points) = guide.plan {
-            let front_left = (points[0][0] > points[1][0]) as usize;
-            let corner = if guide.index == front_left {
-                b"PREDNI LEVY ROH".as_slice()
-            } else {
-                b"PREDNI PRAVY ROH".as_slice()
-            };
-            self.panel_label(corner, panel, text_x, 0.182, WHITE);
-            self.plan(panel, points, guide.index);
-        } else {
-            // Schematic of the walking order before the measured footprint exists.
-            let labels: [&[u8]; 4] = [
-                b"PREDNI LEVY ROH",
-                b"PREDNI PRAVY ROH",
-                b"ZADNI PRAVY ROH",
-                b"ZADNI LEVY ROH",
-            ];
-            if let Some(label) = labels.get(guide.index) {
-                self.panel_label(label, panel, text_x, 0.182, WHITE);
-            }
-            self.plan(
-                panel,
-                [[-1., 0., -1.], [1., 0., -1.], [1., 0., 1.], [-1., 0., 1.]],
-                guide.index,
-            );
+        let labels: [&[u8]; 4] = [
+            b"PREDNI LEVY ROH",
+            b"PREDNI PRAVY ROH",
+            b"ZADNI PRAVY ROH",
+            b"ZADNI LEVY ROH",
+        ];
+        let mut label_index = guide.index;
+        let points =
+            guide
+                .plan
+                .unwrap_or([[-1., 0., -1.], [1., 0., -1.], [1., 0., 1.], [-1., 0., 1.]]);
+        if guide.total == 2 && points[0][0] > points[1][0] {
+            // Neon can store the front edge in either order.
+            label_index = 1 - label_index;
         }
+        if let Some(label) = labels.get(label_index) {
+            self.panel_label(label, panel, text_x, 0.182, WHITE);
+        }
+        self.plan(panel, points, guide.index);
         let action = if !has_aim {
             b"CHYBI PRAVY OVLADAC".as_slice()
         } else if !on_floor {
@@ -263,6 +256,9 @@ impl RoomMarkers {
         let (title, action, color): (&[u8], &[u8], _) = match notice {
             CalibrationNotice::AlignFloor => (b"ZAROVNEJ ROHY 1/2", b"DRZ LEVOU SPOUST A B", AMBER),
             CalibrationNotice::FloorReady => (b"PODLAHA HOTOVA", b"CELEM K MOBILU A DRZ B", GREEN),
+            CalibrationNotice::SharedFloorReady => {
+                (b"KALIBRACE HOTOVA", b"B OPAKUJE KALIBRACI", GREEN)
+            }
             CalibrationNotice::HandReady => (b"TERCE HOTOVE", b"OTEVRI OBSERVER", GREEN),
             CalibrationNotice::RoomUnavailable => {
                 (b"PRUHLED NEDOSTUPNY", b"DRZ B A ZKUS ZNOVU", AMBER)
@@ -689,6 +685,8 @@ mod tests {
             "DRZ LEVOU SPOUST A B",
             "DRZ PRAVE B",
             "PODLAHA HOTOVA",
+            "KALIBRACE HOTOVA",
+            "B OPAKUJE KALIBRACI",
             "CELEM K MOBILU A DRZ B",
             "RUKA 6/8",
             "RUKA 7/8",

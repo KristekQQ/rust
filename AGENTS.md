@@ -18,6 +18,8 @@ For scene placement, rotations, scale and attached world-space labels, use [scen
 
 For gameplay feel, player skill, wave rhythm and varied VR scenes use [zabavnost](.agents/skills/zabavnost/SKILL.md). Its article notes support design choices; actual enjoyment needs player feedback.
 
+In calibrated Quest arenas, the measured floor square fixes the world origin and forward direction (front edge 1–2). Use STAGE. Controller buttons, round restarts, focus changes and system recenter must preserve the physical mapping. Compensate a valid runtime origin change or require realignment if the transform is unknown. Never reset a calibrated view from head yaw.
+
 For direct Quest WebGPU XR, runtime support, projection textures and headset diagnostics use [quest-webgpu-xr](.agents/skills/quest-webgpu-xr/SKILL.md).
 
 For standalone headset mirroring to a local browser over Wi-Fi, reconnecting viewers and keeping Quest awake during off-face streaming, use [quest-stream](.agents/skills/quest-stream/SKILL.md). Its independent Android companion lives in `tools/quest-stream/`; it does not require an engine build.

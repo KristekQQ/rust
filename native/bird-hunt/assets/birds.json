@@ -1,0 +1,92 @@
+{
+  "description": "Slot Birds: Bird Hunt. Fictional arcade values. Weights and nutrients are in grams.",
+  "birds": {
+    "blue": {
+      "name": "BLUE BIRD",
+      "base_points": 5,
+      "typical_weight_g": 240,
+      "per_100_g": {
+        "protein_g": 18,
+        "fat_g": 5,
+        "carbs_g": 2
+      }
+    },
+    "duck": {
+      "name": "DUCK",
+      "base_points": 8,
+      "typical_weight_g": 940,
+      "per_100_g": {
+        "protein_g": 17,
+        "fat_g": 16,
+        "carbs_g": 1
+      }
+    },
+    "cock": {
+      "name": "ROOSTER",
+      "base_points": 12,
+      "typical_weight_g": 730,
+      "per_100_g": {
+        "protein_g": 22,
+        "fat_g": 8,
+        "carbs_g": 2
+      }
+    },
+    "green": {
+      "name": "GREEN BIRD",
+      "base_points": 14,
+      "typical_weight_g": 360,
+      "per_100_g": {
+        "protein_g": 19,
+        "fat_g": 6,
+        "carbs_g": 3
+      }
+    },
+    "pistachio": {
+      "name": "PISTACHIO",
+      "base_points": 17,
+      "typical_weight_g": 470,
+      "per_100_g": {
+        "protein_g": 17,
+        "fat_g": 11,
+        "carbs_g": 4
+      }
+    },
+    "flight": {
+      "name": "VULTURE",
+      "base_points": 20,
+      "typical_weight_g": 590,
+      "per_100_g": {
+        "protein_g": 21,
+        "fat_g": 7,
+        "carbs_g": 2
+      }
+    }
+  },
+  "weighing": {
+    "variation_percent_min": 90,
+    "variation_percent_max": 110,
+    "calculation": "Round typical_weight_g times the selected percent / 100 to the nearest gram, then add any variant weight. Each nutrient equals final weight in grams times its per_100_g value / 100. Displayed kg equals grams / 1000."
+  },
+  "gold_variant": {
+    "assets": {
+      "gold-cock": "cock",
+      "gold-green": "green"
+    },
+    "extra_weight_g": 160,
+    "point_multiplier": 3
+  },
+  "scoring": {
+    "medium_depth_m": 4.4,
+    "far_depth_m": 7.3,
+    "medium_bonus_points": 5,
+    "far_bonus_points": 20,
+    "calculation": "Add the applicable depth bonus to species base_points. Multiply by the variant and actual shot curve multipliers, then round to the nearest point. Each full 100 g across the round earns one additional haul point."
+  },
+  "special_targets": {
+    "ammo-infinity": {
+      "reward": "Unlimited ammo for 10 seconds",
+      "points": 0,
+      "weighed": false
+    }
+  }
+}

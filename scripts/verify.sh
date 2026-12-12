@@ -38,6 +38,9 @@ if [[ "$mode" != browser ]]; then
         check native-rim cargo test --manifest-path native/rim/Cargo.toml --locked --target-dir target --lib
         check native-neon-format cargo fmt --manifest-path native/neon/Cargo.toml --check
         check native-neon cargo test --manifest-path native/neon/Cargo.toml --locked --target-dir target --lib
+        check bird-hunt-format cargo fmt --manifest-path native/bird-hunt/Cargo.toml --check
+        check bird-hunt cargo test --manifest-path native/bird-hunt/Cargo.toml --locked --target-dir target --lib
+        check bird-flight cargo test --manifest-path examples/slot-birds-hunt/flight/Cargo.toml --locked --target-dir target --lib
         check observer npm run test:observer
         check quest-stream bash tools/quest-stream/test/verify-local.sh
     fi

@@ -51,6 +51,7 @@ pub struct FloorGuide {
 pub enum CalibrationNotice {
     AlignFloor,
     FloorReady,
+    SharedFloorReady,
     HandReady,
     RoomUnavailable,
 }
@@ -69,6 +70,8 @@ pub trait HostApp {
     fn set_xr(&mut self, active: bool);
     fn set_refresh_hz(&mut self, hz: Option<f32>);
     fn reset_tracking(&mut self);
+    /// No controller samples will be delivered for this predicted frame.
+    fn input_frame_skipped(&mut self) {}
     fn reset_frame_clock(&mut self);
     fn toggle_info(&mut self) -> std::result::Result<(), String>;
     fn controller_guide(&self) -> Option<ControllerGuide> {
@@ -936,6 +939,7 @@ pub fn run_with(
             m.record.tracking_valid = valid;
         }
         if !frame.should_render || !valid {
+            app.input_frame_skipped();
             if let Some(m) = &mut measured {
                 m.mark(1);
             }
