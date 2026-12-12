@@ -45,5 +45,10 @@ fi
 "$buildtools/apksigner" sign --ks "$key" --ks-pass pass:android --ks-key-alias androiddebugkey --out "$out/kristek-neon-debug.apk" "$out/aligned.apk"
 "$buildtools/apksigner" verify --verbose "$out/kristek-neon-debug.apk"
 "$buildtools/zipalign" -c -P 16 4 "$out/kristek-neon-debug.apk"
+badging=$("$buildtools/aapt2" dump badging "$out/kristek-neon-debug.apk")
+if ! grep -Fq "uses-feature-not-required: name='com.oculus.feature.PASSTHROUGH'" <<< "$badging"; then
+  echo "Neon floor calibration requires the optional Quest passthrough feature in the APK." >&2
+  exit 1
+fi
 shasum -a 256 "$out/kristek-neon-debug.apk"
 printf 'APK: %s\n' "$out/kristek-neon-debug.apk"

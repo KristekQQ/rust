@@ -24,8 +24,6 @@ let enableGlow=parameters.get('glow')!=='0';
 const revision=ARENA_REVISION;
 let solidFruit=true;
 export const engine = await initEngine(canvas, {backend,profiling:parameters.get('profile')==='1'});
-// Capture the authored gallery before ambient birds add shared mesh instances.
-if(parameters.get('verifyStaticGallery')==='1')engine.set_simulation_paused(true);
 const scoreboardStatus = document.createElement('p');
 scoreboardStatus.id = 'scoreboard-status';
 scoreboardStatus.setAttribute('role', 'status');
@@ -68,7 +66,11 @@ engine.set_light_helpers_visible(false);
 engine.setDebugOverlay(false);
 const home = () => engine.setOrbitView([0,1.75,1.2],[0,1.45,-1.6]);
 home();
-export const world = await createScene(engine.scene);
+const worldReady = createScene(engine.scene);
+// createScene clears the previous scene synchronously, resetting its pause flag.
+// Freeze the gallery before bird assets load and ambient drops can spawn.
+if(parameters.get('verifyStaticGallery')==='1')engine.set_simulation_paused(true);
+export const world = await worldReady;
 void loadScoreboard().then(scores=>{if(!pageClosed)world.updateScoreboard(scores);}).catch(()=>{if(!pageClosed)scoreboardStatus.textContent='Scoreboard se nepodařilo načíst z notebooku.';});
 const diagnosticHome={position:world.infoPanel.meshInfo.position,rotation:world.infoPanel.meshInfo.rotation};
 const fontSelect=document.getElementById('arena-font');
