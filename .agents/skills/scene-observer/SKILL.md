@@ -1,11 +1,15 @@
 ---
 name: scene-observer
-description: Diagnose and optimize a replicated 3D spectator scene with an independent camera. Use for Quest-to-viewer lag, stalls on cuts, reconnects, excess wire data, missing effects or viewer-dependent presentation.
+description: Diagnose and optimize a replicated 3D spectator scene with an independent camera. Use for Quest-to-viewer lag, stalls on cuts, reconnects, excess wire data, missing effects, viewer-dependent presentation or mixed reality (VR + IRL) with a calibrated phone, player cutout, depth and round recording.
 ---
 
 # Diagnose the replicated scene
 
 Identify the failing view first. The headset simulation owns the game. The observer receives scene state and renders its own camera. Quest Stream sends display video and has a [separate workflow](../quest-stream/SKILL.md). Confirm the serving checkout, viewer entry point and build used by the reporter.
+
+## Mix a real player into another game
+
+For a stationary phone, spectator TV, player cutout, real/virtual registration, or a request to bring the Neon mixed-reality setup to Slot Birds Hunt, read [Mixed reality from a fixed camera](references/mixed-reality.md). It covers the actual station, independent spatial and time checks, known failure modes and the adapter needed for a different scene publisher. Keep game authority on the headset. A saved floor by itself does not establish a correct hand-height fit.
 
 ## Locate the delay
 

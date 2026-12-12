@@ -1,0 +1,6 @@
+<!doctype html><html lang="cs"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Kamera iPhonu</title>
+<style>body{background:#121419;color:white;font:18px system-ui;margin:1.2em;max-width:48rem}button{padding:.75em;font:inherit;margin:0 .4em .5em 0}canvas{display:block;max-width:100%;max-height:62vh;background:#20354b}video{position:fixed;right:0;top:0;width:2px;height:2px;opacity:.1;pointer-events:none}</style>
+<h1>Kamera iPhonu</h1><p id="status" role="status">Připraveno. Nech tuto kartu otevřenou. Obraz i výřez se posílají jen do místní sítě.</p>
+<button id="start">Spustit kameru</button><button id="stop" disabled>Zastavit kameru</button><button id="room" disabled>Uložit prázdnou místnost</button>
+<video playsinline muted></video><canvas></canvas>
+<script src="/package/selfie_segmentation.js"></script><script src="/room-matte.js"></script><script type="module" src="/capture.js"></script>

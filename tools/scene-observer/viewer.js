@@ -1,3 +1,4 @@
+import {installRoundRecorder} from './round-recorder.mjs';
 import {BIRD_FLIGHTS,FEATHER_SPECIES} from '../../examples/neon-arena/bird-flight.js';
 import {createArenaCabinet} from '../../examples/neon-arena/cabinet.js';
 import {installAudioControls} from '../../examples/shared/audio-controls.js';
@@ -9,9 +10,9 @@ import {InterpolationCadence} from './interpolation-policy.mjs';
 import {SceneInbox} from './scene-inbox.mjs';
 import {PersonFrameSource,torsoDepthPlane} from './person-depth.mjs';
 import {normalizeExternalCamera} from './external-camera-gltf.mjs';
-import {externalCameraFeed,LEGACY_MOBILE_CAMERA_ID,readCameraStatus} from './external-camera-feed.mjs';
+import {stationOperator,externalCameraFeed,LEGACY_MOBILE_CAMERA_ID,readCameraStatus} from './external-camera-feed.mjs';
 import {cameraViewport,matchesCameraAspect,personFrameReadback,TV_ASPECT} from './external-camera-viewport.mjs';
-import {CameraSceneSync,MatteDebounce,MAX_SYNC_SKEW_MS,playbackServerTime} from './camera-scene-sync.mjs';
+import {CameraSceneSync,MatteDebounce,MAX_SYNC_SKEW_MS,playbackServerTime,usableDepthPose,bodySample} from './camera-scene-sync.mjs';
 const params=new URLSearchParams(location.search),canvas=document.querySelector('canvas'),veil=document.querySelector('#veil');
 const externalFeed=externalCameraFeed(params.get('feed'));
 // Mobile external-camera views use the calibrated 16:9 presentation by default.
@@ -24,6 +25,8 @@ let cadence=new InterpolationCadence();
 const PLAYBACK_DELAY_MS=50,PLAYBACK_EXTRAPOLATION_MS=80;
 let playbackMetadata=[],playbackState=null;
 let waitingScene=null,lastEnqueuedMeta=null,clockedPlayback=false,questArrivalAge=0;
+let previousSourceTime=null,sourcePeriod=0;
+let deferredAck=null;
 const cameraSync=new CameraSceneSync();
 const matteDebounce=new MatteDebounce();
 let syncMetrics=null;
@@ -46,9 +49,11 @@ function presentPlaybackMetadata(state){
     appliedWireSequence=presented;
 }
 function resetPlayback(enabled){
+    deferredAck=null;
     if(engine){const state=engine.scenePlaybackState();if(state.enabled)presentPlaybackMetadata(state);}
     playbackMetadata=[];playbackState=null;
     waitingScene=null;lastEnqueuedMeta=null;clockedPlayback=false;
+    previousSourceTime=null;sourcePeriod=0;
     clearCameraSync();
     engine?.setScenePlayback({delayMs:0});
     if(enabled){
@@ -86,17 +91,19 @@ function makeLayerControl(label,id,alt){
     return {range,value};
 }
 const rawLayer=makeLayerControl('Obraz z kamery','camera-overlay-opacity',`Průhlednost surového obrazu ${externalFeed.cameraName}`);
-if(externalFeed.id==='mobile'){rawLayer.range.value='20';rawLayer.value.textContent='20 %';}
+if(externalFeed.iphone && !stationOperator)rawLayer.range.closest('label').hidden=true;
+if(tvMode&&!externalFeed.iphone){rawLayer.range.value='20';rawLayer.value.textContent='20 %';}
 const personLayer=makeLayerControl('Osoba','person-overlay-opacity','Průhlednost průhledného výřezu osoby');
 personLayer.range.value='100';personLayer.value.textContent='100 %';
 const syncLabel=document.createElement('output');
 if(externalFeed.statusUrl)overlayControls.append(syncLabel);
-if(tvMode){
+if(tvMode && (!externalFeed.iphone||stationOperator)){
     const calibration=document.createElement('a');
     calibration.className='button';calibration.href='./calibrate.html?feed=mobile';
-    calibration.target='_blank';calibration.rel='noopener';calibration.textContent='Kalibrace mobilu';
+    calibration.target='_blank';calibration.rel='noopener';calibration.textContent='Kalibrace '+externalFeed.cameraName;
     overlayControls.append(calibration);
 }
+const recordRound=tvMode && stationOperator && params.get('record')==='1'?installRoundRecorder(canvas,overlayControls):null;
 let floorCapture=null,personCamera=null,personFrameAt=-Infinity,personLayerKey='',personFrameDiagnostics=null;
 let depthCapability=false,personUploads=0,personDisplayTicks=0,lastDisplayedPersonAt=-Infinity;
 let rateWindowAt=performance.now(), rateWindowTicks=0, personFps=0;
@@ -142,9 +149,8 @@ function presentPerson(now){
     const sceneAt=Number.isFinite(sceneTime)&&serverNow-sceneTime<400?sceneTime:null;
     const allowDegraded=enabled&&(sceneAt===null||now-Math.max(lastMatchAt,firstTimedMatteAt)>250);
     if(enabled){
-        let frame=Number.isFinite(sceneAt)?cameraSync.takeFor(sceneAt,allowDegraded,personCamera.sceneOffsetMs,personFrameDiagnostics?.captureAt):null;
-        if(!frame&&allowDegraded&&active)frame=cameraSync.takeLatest();
-        if(!frame&&allowDegraded)frame=unclockedMatte;
+        let frame=active?cameraSync.takeFor(sceneAt,allowDegraded,personCamera.sceneOffsetMs,personFrameDiagnostics?.captureAt):null;
+        if(!active&&allowDegraded)frame=unclockedMatte;
         if(frame){
             if(frame!==unclockedMatte)unclockedMatte?.release?.();
             unclockedMatte=null;
@@ -164,10 +170,12 @@ function presentPerson(now){
     const opacity=ready?Number(personLayer.range.value)/100:0;
     const state=!enabled?'off':matched?'matched':degraded?'unsynced':active?'aligning':Number.isFinite(captureAt)?'stale':'unstamped';
     const questUncertainty=uncertainty+(lastMeta?.clockUncertaintyMs??Infinity);
+    const cameraUncertainty=cameraStatus?.timing?.clockBoundMs;
     syncMetrics={state,opacity,sceneOffsetMs:personCamera?.sceneOffsetMs??0,skewMs:skew,cameraAgeMs:Number.isFinite(captureAt)?serverNow-captureAt:null,
         sceneAgeMs:Number.isFinite(sceneAt)?serverNow-sceneAt:null,targetDelayMs:active?cameraSync.targetDelay:null,
         questArrivalAgeMs:questArrivalAge,cameraArrivalAgeMs:cameraSync.latest===null?null:cameraSync.cameraAge,
-        questClockUncertaintyMs:Number.isFinite(questUncertainty)?questUncertainty:null,cameraClockUncertaintyMs:null};
+        questClockUncertaintyMs:Number.isFinite(questUncertainty)?questUncertainty:null,
+        cameraClockUncertaintyMs:Number.isFinite(cameraUncertainty)?cameraUncertainty:null};
     if(ready && personFrameAt!==lastDisplayedPersonAt){
         lastDisplayedPersonAt=personFrameAt;personDisplayTicks++;
     }
@@ -182,13 +190,21 @@ function presentPerson(now){
                 :state==='unsynced'?'Živý obraz mimo společný čas'
                     :state==='unstamped'?'Obraz bez času snímku':state==='stale'?'Čas obrazu není aktuální':'';
         if(ready)syncLabel.textContent+=` · osoba ${Math.round(personFps)} FPS`;
-        syncLabel.title=Number.isFinite(questUncertainty)?`Odhad nejistoty času Questu ±${Math.ceil(questUncertainty)} ms. Nejistotu času kamery stream neposílá.`:'';
+        syncLabel.title=[
+            Number.isFinite(questUncertainty)?`Odhad nejistoty hodin Questu ±${Math.ceil(questUncertainty)} ms.`:'',
+            Number.isFinite(cameraUncertainty)?`Odhad nejistoty hodin kamery ±${Math.ceil(cameraUncertainty)} ms.`:'',
+        ].filter(Boolean).join(' ');
     }
     // A previous headset pose can put the virtual floor in front of the player's legs.
     const aligned=floorCapture?.state==='complete' && !floorCapture.alignmentRequired
         && floorCapture.session===externalCameraSession;
-    const poseCurrent=replay || age()+questUncertainty<=250;
-    const plane=ready && aligned && poseCurrent && torsoDepthPlane(personCamera,lastMeta?.state?.head?.position);
+    const next=playbackMetadata[0]?.meta??waitingScene?.meta;
+    const body=bodySample(lastMeta,next,matched?sceneAt-skew:null);
+    const poseCurrent=replay || usableDepthPose(serverNow-body.sampledAt,questUncertainty,matched,skew,
+        Number.isFinite(sceneAt)?sceneAt-body.sampledAt:null,cameraUncertainty);
+    const plane=ready && aligned && poseCurrent && torsoDepthPlane(personCamera,body.position);
+    syncMetrics.depthActive=!!plane;
+    syncMetrics.cameraJitterMs=active?cameraSync.cameraJitter:null;
     const [depth,slopeX,slopeY]=plane || [0,0,0];
     const key=[opacity,depth,slopeX,slopeY].join(',');
     if(key!==personLayerKey){
@@ -291,7 +307,7 @@ function readExternalCamera(){
     const sceneOffsetMs = externalFeed.statusUrl && Number.isFinite(saved.sceneOffsetMs) && Math.abs(saved.sceneOffsetMs)<=200 ? saved.sceneOffsetMs : 0;
     return {...normalizeExternalCamera(saved),sceneOffsetMs,session:saved.session,cameraId:saved.cameraId??LEGACY_MOBILE_CAMERA_ID};
 }
-function externalCameraCaption(){return tvMode?'Mobil · TV 16:9':`${externalFeed.label} · kalibrovaný pohled`;}
+function externalCameraCaption(){return tvMode?`${externalFeed.label} · TV 16:9`:`${externalFeed.label} · kalibrovaný pohled`;}
 function setExternalCamera(){
     if(!engine)return;
     try{
@@ -302,7 +318,7 @@ function setExternalCamera(){
         if(externalFeed.statusUrl){
             if(!cameraStatus)throw Error('Čekám na živý obraz');
             if(cameraStatus.cameraId!==pose.cameraId||!matchesCameraAspect(cameraStatus.width,cameraStatus.height,pose.aspect)){
-                throw Error('Změnil se objektiv nebo formát. Otevři kalibraci mobilu a označ čtyři rohy.');
+                throw Error(`Změnil se objektiv nebo formát. Otevři kalibraci ${externalFeed.cameraName} a označ čtyři rohy.`);
             }
         }
         const viewport=cameraViewport(pose,tvMode?TV_ASPECT:pose.aspect);
@@ -472,6 +488,7 @@ async function initScene(newSession,isNative=false,isScene=false){
 function fail(error){fatalError=String(error);veil.hidden=false;veil.textContent=String(error);notify({type:'error',error:String(error)});console.error(error);}
 function reconnect(){
     const old=socket;socket=null;
+    deferredAck=null;
     if(old){old.onclose=null;old.onmessage=null;old.close();}
     if(!closed&&!replay&&reconnectTimer===null)reconnectTimer=setTimeout(()=>{reconnectTimer=null;connect();},250);
 }
@@ -501,11 +518,25 @@ function connect(){
                 if(isByteDelta(packet)){transportBase=decodeByteDelta(transportBase,packet);frame=decodePacket(transportBase.bytes);}
                 else frame=decodePacket(packet);
                 if(frame.meta.session!==session)throw Error('Stav z jiné relace');
+                const stamp=sourceTime(frame.meta);
+                const interval=stamp-previousSourceTime;
+                // Only a camera-clocked stream needs to rejoin its exposure timeline.
+                // Normal Rust playback rebuffers gaps and must keep the first valid delta.
+                if(clockedPlayback&&previousSourceTime!==null&&interval>1500){
+                    reconnect();return;
+                }
                 inbox.receive(frame);
+                if(previousSourceTime!==null && interval>0 && interval<120){
+                    sourcePeriod=sourcePeriod?sourcePeriod*.9+interval*.1:interval;
+                }
+                previousSourceTime=stamp;
                 questArrivalAge=Math.max(0,Date.now()+offset-frame.meta.sampledAt);
                 receiptCosts.push({at:Date.now(),ms:performance.now()-receiptStart,bytes:data.byteLength});
                 if(receiptCosts.length>120)receiptCosts.shift();
-                ws.send(JSON.stringify({type:'ack'}));
+                // Hidden tabs can receive WebSocket data while RAF is stopped.
+                // Keep one packet in flight; the relay coalesces later updates.
+                if(bufferedPlayback()&&(document.hidden||inbox.queue.length>=12||inbox.queuedBytes>8*1024*1024))deferredAck=ws;
+                else ws.send(JSON.stringify({type:'ack'}));
             }
         }catch(error){fail(error);reconnect();}
     };
@@ -542,8 +573,8 @@ function renderUpdate(now){
         if(!replay&&!initializing){
             if(bufferedPlayback()){
                 const serverNow=Date.now()+offset;
-                const timed=personCamera&&camera==='external'&&!document.hidden&&Number.isFinite(uncertainty)&&cameraSync.active(serverNow);
-                const releaseThrough=timed?cameraSync.releaseThrough(serverNow,questArrivalAge,personCamera.sceneOffsetMs):Infinity;
+                const timed=personCamera&&camera==='external'&&Number(personLayer.range.value)>0&&!document.hidden&&Number.isFinite(uncertainty)&&cameraSync.active(serverNow);
+                const releaseThrough=timed?cameraSync.releaseThrough(serverNow,questArrivalAge,personCamera.sceneOffsetMs,sourcePeriod):Infinity;
                 if(!timed&&clockedPlayback){
                     engine.setScenePlayback({delayMs:PLAYBACK_DELAY_MS,maxExtrapolationMs:PLAYBACK_EXTRAPOLATION_MS,maxDistance:2});
                     clockedPlayback=false;
@@ -574,6 +605,10 @@ function renderUpdate(now){
                 }
                 playbackState=engine.scenePlaybackState();
                 if(playbackState.error)throw Error(playbackState.error);
+                if(deferredAck && deferredAck===socket && !document.hidden &&
+                    inbox.queue.length<12 && inbox.queuedBytes<=8*1024*1024 && socket.readyState===WebSocket.OPEN){
+                    socket.send(JSON.stringify({type:'ack'}));deferredAck=null;
+                }
                 // Scene metadata and sound commit on the same delayed timeline as geometry.
                 presentPlaybackMetadata(playbackState);
                 document.documentElement.dataset.interpolationMs=String(timed?Math.round(cameraSync.targetDelay):PLAYBACK_DELAY_MS);
@@ -611,6 +646,9 @@ function renderUpdate(now){
             if(!replay){samples.push({ageMs,uncertaintyMs:bound,applyMs:lastApplied-started,at:now});if(samples.length>1800)samples.shift();}
         }
         presentPerson(now);
+        recordRound?.(lastMeta,!!(!replay&&lastMeta&&!fatalError&&age()<1500&&!document.hidden
+            &&camera==='external'&&personCamera&&Number(personLayer.range.value)>0
+            &&now-personFrameAt<1500&&cameraStatus?.cameraId===personCamera.cameraId));
         const elapsed=now-rateAt;if(elapsed>=1000){rate=receivedBytes/1024/(elapsed/1000);receivedBytes=0;rateAt=now;}
         const sceneAge=age(),bound=uncertainty+(lastMeta?.clockUncertaintyMs??0);
         if(document.hidden||(!replay&&sceneAge>1500))audio.mixer?.stopAll();
@@ -637,7 +675,7 @@ function renderUpdate(now){
         }
         if(lastMeta&&now-(renderUpdate.lastReport??0)>100){
             renderUpdate.lastReport=now;
-            notify({type:'observer-metrics',presentation,ageMs:replay?null:sceneAge,uncertaintyMs:Number.isFinite(bound)?bound:null,
+            notify({type:'observer-metrics',presentation,healthy:!fatalError&&!stale,ageMs:replay?null:sceneAge,uncertaintyMs:Number.isFinite(bound)?bound:null,
                 stale,replay:!!replay,mode:lastMeta.mode,state:lastMeta.state,kibPerSec:rate,personSync:syncMetrics});
         }
     }catch(error){fail(error);pending=null;if(!replay)reconnect();}

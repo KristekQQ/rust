@@ -1,3 +1,9 @@
+// Station mode is explicit. Normal loopback viewers retain the Android and Canon paths.
+const params = new URLSearchParams(globalThis.location?.search);
+export const iphoneStation = params.get('iphone') === '1';
+export const stationOperator = iphoneStation && params.get('operator') === '1';
+const cameraEndpoint = route => new URL('/camera/' + route, location.origin).href;
+
 const CANON_FEED = {
     id: 'canon',
     label: 'Canon',
@@ -25,8 +31,24 @@ const MOBILE_FEED = {
     draftKey: `${CANON_FEED.draftKey}.mobile`,
 };
 
+const IPHONE_FEED = iphoneStation ? {
+    iphone: true,
+    id: 'mobile',
+    label: 'iPhone',
+    cameraName: 'iPhonu',
+    waiting: 'Čekám na živý obraz z iPhonu…',
+    liveUrl: cameraEndpoint('mobile/live'),
+    stillUrl: cameraEndpoint('mobile/still.jpg'),
+    personUrl: cameraEndpoint('mobile/person'),
+    frameUrl: cameraEndpoint('mobile/frame'),
+    videoUrl: null,
+    statusUrl: cameraEndpoint('mobile/status'),
+    poseKey: `${CANON_FEED.poseKey}.iphone`,
+    draftKey: `${CANON_FEED.draftKey}.iphone`,
+} : null;
+
 export function externalCameraFeed(id) {
-    return id === MOBILE_FEED.id ? MOBILE_FEED : CANON_FEED;
+    return id === MOBILE_FEED.id ? (IPHONE_FEED ?? MOBILE_FEED) : CANON_FEED;
 }
 
 export const LEGACY_MOBILE_CAMERA_ID = 'browser-rear-1x';

@@ -30,7 +30,7 @@ export function setupControllerCalibration(feed, getContext) {
             if (!res.ok) {
                 if (res.status === 425) throw Error('Čekám na spárovanou fotku.');
                 if (res.status === 422 || res.status === 410) {
-                    const expired = Error('Mobil v čase potvrzení nedodal použitelnou fotku. Podrž B v zarovnané aréně a zopakuj sérii pravou rukou.');
+                    const expired = Error('K této sérii chybí snímek z kamery. Podrž B v zarovnané aréně a zopakuj jen terče.');
                     expired.expired = true;
                     throw expired;
                 }
@@ -84,7 +84,7 @@ export function setupControllerCalibration(feed, getContext) {
         else if (clicks.length === total) hint = finished ? 'Měření uloženo.' : `Označeno ${total}/${total} snímků. Můžeš ověřit výsledek.`;
         else if (clicks.length === total - 1) hint = `Na kontrolní fotce ${total}/${total} klikni na střed rukojeti pravého ovladače.`;
         else hint = `Na fotce ${clicks.length + 1}/${total} klikni na střed rukojeti pravého ovladače v dlani.`;
-        const text = message ? hint + ' ' + message : hint;
+        const text = message && retryAfter === Infinity ? message : message ? hint + ' ' + message : hint;
         if (status.textContent !== text) status.textContent = text;
         back.disabled = saving || !id || clicks.length === 0;
         save.disabled = saving || !id || !complete || clicks.length !== total;
@@ -115,6 +115,9 @@ export function setupControllerCalibration(feed, getContext) {
             const floor = capture.points.map((world,i)=>({world,pixel:pixels[i]}));
             const pose = fitSpatialCamera({base,points:floor.concat(elevated.slice(0,-1)),
                 validation:elevated.at(-1),refineFocal:horizontalFov === null});
+            if (pose.spatial.validationPx > pose.spatial.baseValidationPx + 0.01) {
+                throw Error('Kontrolní terč se nezlepšil. Ponechávám původní kalibraci.');
+            }
             const outcome = await saveStationCamera(feed,pose,capture,cameraId);
             if (original !== runKey) return;
             finished = outcome.saved;

@@ -87,12 +87,17 @@ export class PersonFrameSource{
             try{
                 const url=new URL(this.frameUrl);
                 url.searchParams.set('after',sequence);
+                if(url.pathname==='/camera/mobile/frame')url.searchParams.set('packed','1');
                 const response=await fetch(url,{signal,cache:'no-store'});
                 if(response.status===204)continue;
                 if(!response.ok)throw Error('Person frame unavailable');
                 sequence=Number(response.headers.get('X-Frame-Sequence'));
                 const startedAt=performance.now(),captureAt=Number(response.headers.get('X-Capture-Time-Ms'))||null;
-                const bitmap=await createImageBitmap(await response.blob());
+                const blob=await response.blob();
+                const packed=blob.type==='application/x-neon-matte';
+                const size=packed?new DataView(await blob.slice(0,4).arrayBuffer()).getUint32(0):0;
+                if(packed&&(!size||size+4>=blob.size))throw Error('Incomplete foreground');
+                const bitmap=await createImageBitmap(packed?blob.slice(4,4+size,'image/jpeg'):blob);
                 try{
                     if(signal.aborted)return;
                     const {width,height}=bitmap;
@@ -103,6 +108,14 @@ export class PersonFrameSource{
                     }
                     this.context.globalCompositeOperation='copy';
                     this.context.drawImage(bitmap,0,0);
+                    if(packed){
+                        const alpha=await createImageBitmap(blob.slice(4+size,blob.size,'image/png'));
+                        try{
+                            if(signal.aborted)return;
+                            this.context.globalCompositeOperation='destination-in';
+                            this.context.drawImage(alpha,0,0,width,height);
+                        }finally{alpha.close();}
+                    }
                     // Negative readback coordinates add transparent pixels around the matte.
                     const data=this.context.getImageData(...area).data;
                     this.onFrame(area[2],area[3],data,{transport:'http',captureAt,coverage:matteCoverage(data,width,height,area),processingMs:performance.now()-startedAt});

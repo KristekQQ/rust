@@ -1,4 +1,4 @@
-import {externalCameraFeed} from './external-camera-feed.mjs';
+import {externalCameraFeed,iphoneStation,stationOperator} from './external-camera-feed.mjs';
 
 const $=selector=>document.querySelector(selector);
 const frame=$('#observer'),params=new URLSearchParams(location.search);
@@ -25,7 +25,17 @@ function loadView(camera,feed){
     if(frame.src!==viewUrl.href)frame.src=viewUrl.href;
 }
 
-if(viewerOnly)document.querySelector('.actions').style.display='none';
+if(iphoneStation){
+    viewUrl.searchParams.set('iphone','1');
+    if(stationOperator)viewUrl.searchParams.set('operator','1');
+    if(stationOperator && params.get('record')==='1')viewUrl.searchParams.set('record','1');
+    document.querySelector('[data-camera="external"][data-feed="mobile"]').textContent='iPhone';
+    document.querySelector('[data-calibration-feed="mobile"]').textContent='Kalibrace iPhonu';
+}
+if(viewerOnly){
+    document.querySelector('.actions').style.display='none';
+    for(const link of calibrationLinks)if(!stationOperator||link.dataset.calibrationFeed!=='mobile')link.remove();
+}
 if(params.get('backend')==='webgl')viewUrl.searchParams.set('backend','webgl');
 if(params.get('tv')==='1'){
     viewUrl.searchParams.set('tv','1');
@@ -99,6 +109,7 @@ window.addEventListener('message',event=>{
     if(event.data.type==='error'){$('#error').textContent=event.data.error;return;}
     if(event.data.type!=='observer-metrics')return;
     metrics=event.data;
+    if(metrics.healthy&&$('#error').textContent)$('#error').textContent='';
     const age=Number.isFinite(metrics.ageMs)?Math.max(0,Math.round(metrics.ageMs)):null;
     $('#age').innerHTML=(age===null?'—':age)+' <small>ms</small>';
     const state=metrics.presentation??'waiting';
@@ -122,7 +133,7 @@ function updateExternalButtons(){
         const {label,poseKey}=externalCameraFeed(button.dataset.feed);
         let saved=stationCameras.get(button.dataset.feed);
         if(!saved)try{saved=JSON.parse(localStorage.getItem(poseKey));}catch{}
-        button.hidden=!saved;
+        button.hidden=!saved||(iphoneStation&&button.dataset.feed!=='mobile');
         const aligned=saved&&floorCapture?.state==='complete'&&floorCapture.session===saved.session&&!floorCapture.alignmentRequired;
         button.title=aligned?`${label} · kalibrovaný pohled`:`${label} · ověř zarovnání herní plochy v Questu`;
     }
@@ -145,8 +156,10 @@ async function checkCalibration() {
             }));
             stationLoaded=profiles.every(Boolean);
         }
-        const {enabled,capture}=await (await fetch('/api/calibration',{cache:'no-store'})).json();
-        floorCapture=capture;
+        const {enabled,capture,storedCapture}=await (await fetch('/api/calibration',{cache:'no-store'})).json();
+        // Keep the calibrated tripod view during Quest realignment. The viewer
+        // uses alignmentRequired to mark the guide and gate depth compositing.
+        floorCapture=capture??storedCapture??null;
         for(const link of calibrationLinks)link.hidden=!enabled&&link.dataset.calibrationFeed!=='mobile';
         frame.contentWindow.postMessage({type:'calibrated-floor',capture:floorCapture},location.origin);
         updateExternalButtons();

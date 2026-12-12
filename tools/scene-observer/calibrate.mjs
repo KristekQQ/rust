@@ -14,7 +14,7 @@ if(feed.id==='mobile'){
     const link=$('#observer-link'),url=new URL(link.href);
     url.searchParams.set('feed',feed.id);
     link.href=url.href;
-    $('#tv-link').hidden=false;
+    $('#tv-link').hidden=!!feed.iphone;
 }
 let draft=null;
 try{
@@ -45,12 +45,49 @@ function saveDraft(){
         if(capture?.state==='complete')localStorage.setItem(completedDraftKey,serialized);
     }catch{}
 }
-let cameraError=false;
+let cameraError=!!feed.iphone,imageFrame=null,imageUrl=null,lastImageAt=-Infinity;
 function connectCamera(){img.src=feed.liveUrl;}
 img.onload=()=>{cameraError=false;draw();};
+async function pollImage(){
+    let retryMs=250;
+    try{
+        if(document.hidden)return;
+        const url=new URL(feed.stillUrl);
+        url.searchParams.set('after',String(imageFrame?.sequence??-1));
+        const response=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(2500)});
+        if(response.status===204){
+            if(performance.now()-lastImageAt>2200)cameraError=true;
+            return;
+        }
+        if(!response.ok)throw Error('Obraz kamery není dostupný.');
+        const sequence=Number(response.headers.get('x-frame-sequence'));
+        const cameraId=response.headers.get('x-camera-id');
+        if(!Number.isSafeInteger(sequence)||!cameraId)throw Error('Snímek nemá identitu kamery.');
+        const next=URL.createObjectURL(await response.blob());
+        const decoded=new Image();
+        decoded.src=next;
+        try{await decoded.decode();}catch(error){URL.revokeObjectURL(next);throw error;}
+        const updateControls=cameraError || !imageFrame || imageFrame.cameraId!==cameraId
+            || img.naturalWidth!==decoded.naturalWidth || img.naturalHeight!==decoded.naturalHeight;
+        const previous=imageUrl;
+        img.src=next;
+        imageUrl=next;
+        if(previous)URL.revokeObjectURL(previous);
+        imageFrame={sequence,cameraId};
+        lastImageAt=performance.now();
+        cameraError=false;
+        if(updateControls)draw();
+        // The gateway waits for a new sequence. Keep one request outstanding.
+        retryMs=0;
+    }catch{cameraError=true;}
+    finally{
+        if(cameraError&&!document.hidden)draw();
+        setTimeout(pollImage,retryMs);
+    }
+}
 function currentImageMatchesStatus(){
     if(!feed.statusUrl)return true;
-    return !!cameraStatus&&matchesCameraAspect(img.naturalWidth,img.naturalHeight,cameraStatus.width/cameraStatus.height);
+    return !!cameraStatus&&(!feed.iphone||imageFrame?.cameraId===cameraStatus.cameraId)&&matchesCameraAspect(img.naturalWidth,img.naturalHeight,cameraStatus.width/cameraStatus.height);
 }
 function resetImagePoints(message){
     pixels.length=0;size=null;imageCameraId=null;
@@ -82,8 +119,13 @@ img.onclick=e=>{
 };
 $('#undo').onclick=()=>{pixels.pop();saveDraft();draw();};
 $('#reset-image').onclick=()=>{resetImagePoints('Klikni na čtyři rohy v obraze ve stejném pořadí jako v Questu.');draw();};
-img.onerror=()=>{cameraError=true;draw();setTimeout(connectCamera,2000);};
-connectCamera();
+if(feed.iphone){
+    void pollImage();
+    window.addEventListener('pagehide',()=>{if(imageUrl)URL.revokeObjectURL(imageUrl);},{once:true});
+}else{
+    img.onerror=()=>{cameraError=true;draw();setTimeout(connectCamera,2000);};
+    connectCamera();
+}
 async function poll(){
     if(feed.statusUrl){
         try{cameraStatus=await readCameraStatus(feed);}catch{cameraStatus=null;}
@@ -120,7 +162,8 @@ async function poll(){
             });
             status+=' · '+sides.join(' · ');
             if(live?.alignmentRequired)status+=' · drž levou spoušť, pak podrž pravé B a potvrď původní rohy 1 a 2 pravou spouští';
-            else if(live?.state!=='complete')status+=' · pro živou hru ověř zarovnání v brýlích';
+            else if(live?.state==='complete')status+=' · zarovnáno · B pro terče, levá spoušť + B pro novou podlahu';
+            else status+=' · pro živou hru ověř zarovnání v brýlích';
         }else if(live?.state==='active')status='Quest · '+live.points.length+'/4 rohů';
         else if(live?.state==='cancelled')status='Quest · nedokončené měření přerušeno';
         else status=data.enabled?'Quest · čekám na zahájení kalibrace':'Příjem ladicích dat je vypnutý.';

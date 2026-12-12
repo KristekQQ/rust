@@ -1,5 +1,22 @@
 # Generic scene observer — native Quest to Rust/WASM
 
+## Mixed reality with an iPhone
+
+Start the [HTTPS phone service](iphone-camera/README.md) and a native Quest receiver from this checkout. The receiver needs the matching WASM package, connected game publisher and calibration feed described below. Keep its private HTTP API on loopback. Supply the actual receiver port and the Mac's current IPv4 address. For example, with the receiver on port 8891:
+
+```sh
+node tools/scene-observer/lan-viewer.mjs --host "$LAN_IP" --port 8892 \
+  --upstream http://127.0.0.1:8891 \
+  --iphone-station "$HOME/.local/share/neon/iphone-station" \
+  --recording-dir "$HOME/Movies/Neon Arena"
+```
+
+Open the printed **/observer** link and pair. Use the same LAN address on the station Mac for **Kalibrace iPhonu**. The iPhone needs its own calibration directory. Reuse an existing one only for the same physical station. Keep the directory, recordings, TLS keys and pairing data outside the served root. The optional **--iphone-port** selects the loopback feed (default 19006). Omit **--iphone-station** for the standard LAN observer. Use the HTTP viewer only on a trusted LAN.
+
+The dashboard opens the mobile view after calibration. A paired spectator can see the game and segmented person. Only a paired browser connecting from the station address can change the camera fit, request unmasked video or controller stills, or write a round. Leave the room layer at zero during play. Capturing the floor or controller stills temporarily requests the full camera image. Use **--scene-offset-ms** for the default mapping from camera time to scene time (−200 to 200). An explicit profile value wins. The iPhone fallback of −80 ms comes from one station's recorded swings. Measure again on other setups.
+
+Recording is optional and requires **--recording-dir**, `ffmpeg` and `ffprobe` on PATH. On the station, select the calibrated view and enable **Osoba**. Click **Nahrát příští kolo** and wait for the test encode to finish before starting the game. Keep this tab visible. The final MP4 contains the composited renderer canvas and game audio. DOM controls, alignment video and microphone audio are excluded. Check the warning after a camera dropout or timeout. The short test encode is discarded.
+
 ## Calibrate a physical camera
 
 Start the local receiver with `OBSERVER_CALIBRATION_ADB` set to the absolute adb executable and `ANDROID_SERIAL` set to the headset transport. Set `ANDROID_ADB_SERVER_PORT` when using a nondefault adb server. Open the dashboard’s **Kalibrace** link on the same Mac as the Canon MJPEG input (`http://127.0.0.1:8898/live`). Each game can publish the same revisioned `NEON_CAL` world-space samples. The camera fit and viewer projection operate independently of Neon geometry.
@@ -10,7 +27,7 @@ For mobile/controller registration, use the saved floor and its four marked poin
 
 For hand-height registration, keep the same physical phone position. In camera calibration, enter the measured height of a visible mark on a vertical rod. Use the delayed still to click that mark above corners 1, 3 and 2, in that order. The first two elevated positions refine the camera together with the four floor points. The mark above corner 2 is held out to test the result. A failed spatial fit leaves the active calibration untouched. The pose in the current Quest tracking space must also be aligned before comparing the sword grip.
 
-The fit assumes centered square pixels and a planar floor. Measure the horizontal field of view if automatic fitting reports ambiguity. To check height independently, sample and click a fifth point above the floor within 30 seconds. Save, select **Canon** in the dashboard, and use the video overlay to check registration. Repeat the camera fit after moving or zooming the Canon. The headset stores the completed floor in app-private storage. After an app restart, hold right B to measure four corners (front left, front right, back right, back left). To realign the saved floor instead, hold the left trigger before holding right B, then point to the original corners 1 and 2. Camera clicks and the saved pose are local to this browser and origin. Disconnecting or recentering preserves them.
+The fit assumes centered square pixels and a planar floor. Measure the horizontal field of view if automatic fitting reports ambiguity. To check height independently, sample and click a fifth point above the floor within 30 seconds. Save, select **Canon** in the dashboard, and use the video overlay to check registration. Repeat the camera fit after moving or zooming the Canon. The headset stores the completed floor in app-private storage. When alignment is required, right B starts four corners (front left, front right, back right, back left). To realign the saved floor instead, hold the left trigger before holding right B, then point to the original corners 1 and 2. Once aligned, right B starts the hand targets and left trigger plus right B starts a new four-corner measurement. Camera clicks and the saved pose are local to this browser and origin. Disconnecting or recentering preserves them.
 
 On the capture Mac, the **Osoba** layer uses a transparent PNG feed on loopback port 8899. The calibrated view starts with the person visible and raw Canon video at zero opacity. With a calibrated camera and a current headset pose, the observer draws the person against the scene depth using an upright plane through the tracked head. Opaque geometry can cross that plane partway along a blade. The RGB camera provides a silhouette; individual arms and hands have no measured depth. On tracking loss the cutout stays in front. The raw Canon slider is an independent alignment aid; set it to zero to see the composited game view. The camera service supplies the newest completed matte via `/frame?after=<sequence>` and keeps `/person` available for compatible viewers.
 
