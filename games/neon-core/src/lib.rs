@@ -6,6 +6,7 @@ mod initials;
 mod pinky_ink;
 mod pinky_prompt;
 pub mod scores;
+mod wild;
 
 pub use content::Content;
 pub use game::{Game, Recipe};

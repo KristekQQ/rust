@@ -47,7 +47,7 @@ fn complete_neon_content_loads_native_models_fonts_and_variant_catalog() {
         assert!(scene.mesh_exists(fruit["asset"].as_u64().unwrap() as u32));
         assert_eq!(fruit["variants"].as_array().unwrap().len(), 15);
     }
-    assert_eq!(content.indicator_bindings.len(), 60);
+    assert_eq!(content.indicator_bindings.len(), 9 * 3 * 2);
     assert_eq!(
         content.manifest["runtime"]["minutePlan"]["cues"]
             .as_array()
@@ -762,7 +762,7 @@ fn cat_xp_drink_gameplay_with_pickup_orientation(
         .chains
         .clone()
         .map(|c| c.map_or(0, |chain| chain.total_points()));
-    assert_eq!([after[0] - before[0], after[1] - before[1]], [260, 260]);
+    assert_eq!([after[0] - before[0], after[1] - before[1]], [260, 220]);
     let bird_before = game.score.score;
     game.score.award_round_bonus(game.round, 7);
     assert_eq!(
@@ -1051,4 +1051,265 @@ fn music_bars_follow_round_time_and_restart_with_the_opening_wave() {
             .count(),
         1
     );
+}
+
+#[test]
+fn native_wild_first_wave_one_physical_cut_and_restart() {
+    check_wild_scatter(true);
+}
+
+#[test]
+fn native_wild_scatter_bounces_and_expires() {
+    check_wild_scatter(false);
+}
+
+fn check_wild_scatter(restart_during_burst: bool) {
+    let (mut scene, content) = load();
+    let mut game = Game::new(&mut scene, &content, None).unwrap();
+    game.tick(&mut scene, frame()).unwrap();
+    let id = *game
+        .flying
+        .iter()
+        .find(|id| game.score.targets[id].2)
+        .unwrap();
+    assert_eq!(game.flying.len(), 6);
+    assert_eq!(scene.objects()[&id].visual_fade, 0.);
+    let position = Vec3::new(0.45, 1.35, -1.1);
+    for &other in &game.flying {
+        if other != id {
+            scene.remove_object(other);
+        }
+    }
+    scene.set_projectile(id, Vec3::ZERO, 0., 0.);
+    scene.set_object_position(id, position);
+    game.cue_index = usize::MAX;
+    let parked: Vec<_> = scene
+        .objects()
+        .iter()
+        .filter(|(id, o)| {
+            o.transform.position.y < -1000.
+                && scene
+                    .triangle_meshes()
+                    .get(id)
+                    .is_some_and(|m| m.mesh.triangle_count() == 32)
+        })
+        .map(|(&id, _)| id)
+        .collect();
+    for step in 0..25 {
+        let mut f = frame();
+        let hand = Mat4::from_translation(Vec3::new(0.45, 1.0 + step as f32 * 0.025, -0.45));
+        f.hands = [Some(hand); 2];
+        scene.update(f.dt);
+        game.tick(&mut scene, f).unwrap();
+    }
+    assert!(!scene.object_exists(id));
+    assert_eq!(game.score.score, 10);
+    assert_eq!(game.score.chains[0].as_ref().unwrap().count, 1);
+    assert!(game.score.hit_chain(id).is_none());
+    assert!(
+        scene
+            .objects()
+            .values()
+            .filter(|o| o.emission == 1.1 && o.visual_fade == 1.)
+            .count()
+            >= 2
+    );
+    let beads: Vec<_> = parked
+        .into_iter()
+        .filter(|id| {
+            let o = &scene.objects()[id];
+            o.transform.position.distance(position) < 1.
+                && o.transform.scale.x < 0.06
+                && o.emission >= 1.5
+        })
+        .collect();
+    assert_eq!(beads.len(), 24);
+    assert!(beads
+        .iter()
+        .all(|id| !scene.is_cuttable(*id) && !game.score.targets.contains_key(id)));
+    if !restart_during_burst {
+        let mut landed = [false; 24];
+        let mut bounced = [false; 24];
+        for _ in 0..210 {
+            scene.update(frame().dt);
+            game.tick(&mut scene, frame()).unwrap();
+            for (i, id) in beads.iter().enumerate() {
+                let t = &scene.objects()[id].transform;
+                if t.position.y < -1000. {
+                    continue;
+                }
+                let height = t.position.y - t.scale.y;
+                assert!(height >= -0.0001);
+                bounced[i] |= landed[i] && height > 0.035;
+                landed[i] |= height < 0.015;
+            }
+        }
+        assert!(bounced.iter().all(|v| *v));
+        assert!(beads
+            .iter()
+            .all(|id| scene.objects()[id].transform.position.y < -1000.));
+    }
+    game.start(&mut scene).unwrap();
+    assert!(beads
+        .iter()
+        .all(|id| scene.objects()[id].transform.position.y < -1000.));
+    game.tick(&mut scene, frame()).unwrap();
+    assert_eq!(
+        game.score
+            .targets
+            .values()
+            .filter(|target| target.2)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn native_neon_banks_five_and_keeps_two_after_a_seven_hit_run() {
+    let (mut scene, content) = load();
+    let mut game = Game::new(&mut scene, &content, None).unwrap();
+    game.start(&mut scene).unwrap();
+    for id in 1..=7 {
+        assert!(game.score.register(id, "APPLE", 10, false));
+        assert_eq!(game.score.hit_chain(id), Some(true));
+        if id == 5 {
+            assert!(game.score.chains.iter().all(Option::is_none));
+            assert_eq!(game.score.last_chain_total_points(), 110);
+        }
+    }
+    assert_eq!(game.score.chains[0].as_ref().unwrap().count, 2);
+    assert_eq!(game.score.score, 130);
+}
+
+#[test]
+fn native_wild_drink_only_changes_new_launches_and_keeps_them_wild_until_landing() {
+    let (mut scene, content) = load();
+    let mut game = Game::new(&mut scene, &content, None).unwrap();
+    assert_eq!(content.refs["galleryIcons"].as_array().unwrap().len(), 27);
+    game.tick(&mut scene, frame()).unwrap();
+    let natural = *game
+        .flying
+        .iter()
+        .find(|id| game.score.targets[id].2)
+        .unwrap();
+    assert_ne!(game.score.targets[&natural].0, "ZOLIK");
+    let original = game.flying.clone();
+    game.score.activate_cat_wild();
+    game.tick(&mut scene, frame()).unwrap();
+    assert_eq!(game.flying, original);
+    for id in &original {
+        assert_eq!(
+            scene.objects()[id].visual_fade,
+            if *id == natural { 0. } else { 1. }
+        );
+        assert!(!game.score.target_boosted(*id));
+    }
+    let recipe = Recipe {
+        fruit: "cherry".into(),
+        scale: 0.105,
+        position: [0.2, 1.4, -1.2],
+        velocity: [0.; 3],
+        gravity: 0.,
+        lifetime: 5.,
+    };
+    game.spawn(&mut scene, &[recipe], false).unwrap();
+    game.tick(&mut scene, frame()).unwrap();
+    assert_eq!(game.flying.len(), 7);
+    let cherry = *game.flying.last().unwrap();
+    game.score.advance_cat_wild(20.);
+    game.tick(&mut scene, frame()).unwrap();
+    assert!(game.score.target_boosted(cherry));
+    for id in &game.flying {
+        let o = &scene.objects()[id];
+        let masked = *id == natural || *id == cherry;
+        assert_eq!(o.visual_fade, if masked { 0. } else { 1. });
+        assert!(scene.is_cuttable(*id));
+        assert_eq!(
+            scene
+                .objects()
+                .values()
+                .filter(|v| v.transform.position == o.transform.position
+                    && v.emission == 1.7
+                    && v.transform.scale == o.transform.scale)
+                .count(),
+            usize::from(masked)
+        );
+    }
+    game.score.hit_chain(cherry).unwrap();
+    assert_eq!(game.score.last_hit_gains(), [260, 220]);
+    assert_eq!(
+        game.score
+            .chains
+            .each_ref()
+            .map(|row| row.as_ref().unwrap().kind.as_str()),
+        ["MELOUN", "HROZNY"]
+    );
+    game.start(&mut scene).unwrap();
+    assert!(!game.score.target_boosted(cherry));
+    assert!(!scene.object_exists(cherry));
+}
+
+#[test]
+fn native_initials_restart_commits_once_before_clearing_score() {
+    let (mut scene, content) = load();
+    let dir = std::env::temp_dir().join(format!("neon-restart-{}", std::process::id()));
+    let path = dir.join("scores.json");
+    let _ = std::fs::remove_file(&path);
+    let mut game = Game::new(&mut scene, &content, Some(path.clone())).unwrap();
+    game.start(&mut scene).unwrap();
+    let key = |n: usize| {
+        let mut f = frame();
+        f.rays[1] = Some(Mat4::from_translation(Vec3::new(
+            (n % 7) as f32 * 0.15 - 0.45,
+            1.55 - (n / 7) as f32 * 0.112,
+            0.,
+        )));
+        f.triggers[1] = true;
+        f
+    };
+    for (points, keys, seq) in [
+        (42415, vec![5], 1),
+        (45470, vec![0, 1, 2, 27], 2),
+        (45470, vec![5, 26], 2),
+        (100, vec![], 2),
+    ] {
+        game.score.score = points;
+        game.round.as_mut().unwrap().remaining = 0.001;
+        game.tick(&mut scene, frame()).unwrap();
+        let before = game.state();
+        assert_eq!(before["scoreEntryPending"], true);
+        let mut restart = frame();
+        for (i, &n) in keys.iter().enumerate() {
+            if i + 1 == keys.len() && n == 27 {
+                restart = key(n);
+            } else {
+                game.tick(&mut scene, key(n)).unwrap();
+                game.tick(&mut scene, frame()).unwrap();
+            }
+        }
+        restart.primary = true;
+        game.tick(&mut scene, restart).unwrap();
+        game.tick(&mut scene, restart).unwrap();
+        let after = game.state();
+        assert_eq!(after["score"], 0);
+        assert_eq!(after["scoreEntryPending"], false);
+        assert_eq!(after["scoreEntrySequence"], seq);
+        assert_eq!(
+            after["audio"]["epoch"],
+            before["audio"]["epoch"].as_u64().unwrap() + 1
+        );
+        assert_eq!(
+            after["lastScoreEntry"]["score"],
+            if seq == 1 { 42415 } else { 45470 }
+        );
+    }
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        saved,
+        serde_json::json!([
+            {"score":45470,"initials":"ABC"}, {"score":42415,"initials":"F"}
+        ])
+    );
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
 }

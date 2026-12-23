@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {CameraSceneSync,MatteDebounce,matteCoverage,playbackServerTime} from '../tools/scene-observer/camera-scene-sync.mjs';
+import {BladeExposure,CameraSceneSync,MatteDebounce,matteCoverage,playbackServerTime} from '../tools/scene-observer/camera-scene-sync.mjs';
 import {parsePersonVideoPacket} from '../tools/scene-observer/person-video-packet.mjs';
 
 const epoch = 1_800_000_000_000;
@@ -93,4 +93,29 @@ test('a calibrated station pairs an older scene pose with the closest camera exp
     assert.equal(sync.takeFor(epoch+125,false,-84,frame.captureAt).captureAt,epoch+203);
     for(let i=0;i<100;i++)sync.releaseThrough(epoch+250,100,-84);
     assert.ok(sync.targetDelay>200);
+});
+
+test('a displayed phone frame keeps one source time despite clock corrections and releases on tracking loss', () => {
+    const anchor=new BladeExposure();
+    const meta={session:'a',sampledAt:epoch+100,sourceSampledAt:1000,state:{head:{position:[0,1.6,0]}}};
+    assert.equal(anchor.sample(meta,epoch+170,-80,true),990);
+    const next={...meta,sourceSampledAt:1030,sampledAt:epoch+133};
+    assert.equal(anchor.sample(next,epoch+170,-80,true),990);
+    assert.equal(anchor.sample(next,epoch+203,-80,true),1020);
+    assert.equal(anchor.sample({...next,state:{}},epoch+203,-80,true),null);
+    assert.equal(anchor.sample(next,epoch+203,-80,false),null);
+    assert.equal(anchor.sample(next,epoch+203,-80,true),1020);
+    assert.equal(anchor.sample({...next,session:'b'},epoch+204,-80,true),null);
+    assert.equal(anchor.sample(next,epoch+203,-80,true),1020);
+    assert.equal(anchor.sample({...next,state:{head:{position:[1,1.6,0]}}},epoch+204,-80,true),null);
+});
+
+test('phone image waits for the matching upper Quest sample even when within presentation lead', () => {
+    for(const shift of [0,-80]) {
+        const sync=new CameraSceneSync(), image={captureAt:epoch+20-shift};
+        sync.push(image,epoch+120);
+        assert.equal(sync.takeFor(epoch,false,shift,null,epoch+10),null);
+        assert.equal(sync.queue.length,1);
+        assert.equal(sync.takeFor(epoch,false,shift,null,epoch+20),image);
+    }
 });

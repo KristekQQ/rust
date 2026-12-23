@@ -67,6 +67,7 @@ pub struct Game {
     catalog: BTreeMap<String, Fruit>,
     cues: Vec<Cue>,
     cursors: BTreeMap<String, usize>,
+    wild: crate::wild::Wild,
     pub flying: Vec<u32>,
     pinky: Option<crate::pinky_prompt::PinkyPrompt>,
     xp_drink: webgpu_wasm::xp_drink::XpDrink,
@@ -99,6 +100,7 @@ impl Game {
         display.reset(scene);
         let mut score = ComboScore::default();
         score.set_chain_mode(true);
+        score.set_chain_limit(5);
         let catalog: Vec<Fruit> =
             serde_json::from_value(content.manifest["runtime"]["catalog"].clone())
                 .map_err(|e| e.to_string())?;
@@ -108,6 +110,12 @@ impl Game {
         if cues.is_empty() || catalog.len() != 10 {
             return Err("Incomplete native Neon program".into());
         }
+        let mut ranked: Vec<_> = catalog.iter().filter(|f| f.name != "wild").collect();
+        ranked.sort_by_key(|f| std::cmp::Reverse(f.points));
+        if ranked.len() < 2 {
+            return Err("Neon boost needs two real fruits".into());
+        }
+        score.set_boost_rows([0, 1].map(|i| (ranked[i].label.as_str(), ranked[i].points)));
         let mut player = XrPlayer::default();
         player.bind_hand(scene, 0, Some(id(&refs["leftSword"])?), true)?;
         player.bind_hand(scene, 1, Some(id(&refs["sword"])?), true)?;
@@ -152,6 +160,7 @@ impl Game {
             cues,
             cursors: BTreeMap::new(),
             flying: Vec::new(),
+            wild: crate::wild::Wild::new(scene)?,
             pinky: id(&content.refs["stealthCat"])
                 .ok()
                 .map(|cat| crate::pinky_prompt::PinkyPrompt::new(scene, cat))
@@ -237,10 +246,38 @@ impl Game {
             scene.set_object_position(pointer, HIDDEN);
         }
     }
-    pub fn start(&mut self, scene: &mut SceneManager) -> Result<(), String> {
-        if let Some(keyboard) = self.keyboard.take() {
-            keyboard.close(scene);
+    // OK and Start must publish the same completed round, even when the
+    // observer first sees the confirmation in the next round's first frame.
+    fn finish_initials(&mut self, scene: &mut SceneManager) -> Result<bool, String> {
+        let Some(keyboard) = self.keyboard.as_mut() else {
+            return Ok(true);
+        };
+        let save = !keyboard.initials.is_empty();
+        if save {
+            let entry = Entry {
+                score: self.score.score,
+                initials: keyboard.initials.clone(),
+            };
+            if let Err(error) = self.scores.record(entry.clone()) {
+                log::warn!("Leaderboard save failed: {error}");
+                keyboard.save_failed(scene);
+                return Ok(false);
+            }
+            self.last_score_entry = Some(entry);
+            self.score_entry_sequence = self.score_entry_sequence.wrapping_add(1);
         }
+        self.keyboard.take().unwrap().close(scene);
+        if save {
+            self.refresh_scoreboard(scene)?;
+        }
+        Ok(true)
+    }
+
+    pub fn start(&mut self, scene: &mut SceneManager) -> Result<(), String> {
+        if !self.finish_initials(scene)? {
+            return Ok(());
+        }
+        self.wild.reset(scene);
         for id in self
             .flying
             .drain(..)
@@ -264,6 +301,7 @@ impl Game {
             scene.set_pet_free_cuddle(cat, false);
         }
         self.score.reset();
+        self.score.retain_targets(|id| scene.object_exists(id));
         if saved_boost {
             self.score.activate_cat_wild();
         }
@@ -324,22 +362,12 @@ impl Game {
                 self.bank(scene, i);
             }
         }
-        if let Some(keyboard) = self.keyboard.as_mut() {
-            if keyboard.update(scene, input.rays, pressed) {
-                let entry = Entry {
-                    score: self.score.score,
-                    initials: keyboard.initials.clone(),
-                };
-                match self.scores.record(entry.clone()) {
-                    Ok(()) => {
-                        self.last_score_entry = Some(entry);
-                        self.score_entry_sequence = self.score_entry_sequence.wrapping_add(1);
-                        self.keyboard.take().unwrap().close(scene);
-                        self.refresh_scoreboard(scene)?;
-                    }
-                    Err(error) => log::warn!("Leaderboard save failed: {error}"),
-                }
-            }
+        let confirmed = self
+            .keyboard
+            .as_mut()
+            .is_some_and(|keyboard| keyboard.update(scene, input.rays, pressed));
+        if confirmed && !restart_requested {
+            self.finish_initials(scene)?;
         }
         if restart_requested {
             self.start(scene)?;
@@ -390,6 +418,7 @@ impl Game {
                 self.haptics[hand] = 0.65;
             }
         }
+        let boosted = self.score.cat_wild_remaining() > 0.;
         self.display.sync_xp_status(
             scene,
             self.xp_drink.held_hand().is_some(),
@@ -424,9 +453,34 @@ impl Game {
                     continue;
                 }
                 self.show_phase(scene, &cue.label);
-                self.spawn(scene, &cue.recipes, true)?;
+                let replacement =
+                    if !boosted && (self.cue_index - 1).is_multiple_of(5) && self.wild.idle() {
+                        cue.recipes
+                            .iter()
+                            .enumerate()
+                            .min_by(|(_, a), (_, b)| {
+                                a.position[0].abs().total_cmp(&b.position[0].abs())
+                            })
+                            .map(|(index, _)| index)
+                    } else {
+                        None
+                    };
+                self.spawn_with_limit(
+                    scene,
+                    &cue.recipes,
+                    true,
+                    crate::wild::MAX_FLYING,
+                    replacement,
+                )?;
             }
         }
+        self.wild.update(
+            scene,
+            input.head.unwrap().w_axis.truncate(),
+            dt,
+            &self.flying,
+            &self.score,
+        );
         scene.set_sprite_target_player(
             self.player.head().map(|h| h.matrix.w_axis.truncate()),
             self.active && self.round.is_some_and(|r| !r.finished()),
@@ -463,6 +517,7 @@ impl Game {
                 .player
                 .update_hand(scene, i, input.hands[i], true, dt)?;
             if !report.removed.is_empty() || !report.sprite_hits.is_empty() {
+                self.wild.hit(scene, &report);
                 self.haptics[i] = 0.6;
                 let variant = self.cuts % 3 + 1;
                 let clip = format!(
@@ -472,23 +527,46 @@ impl Game {
                 );
                 self.audio.emit(&clip, hand_position, 0.65, 1., 2);
                 let mut rewards = Vec::new();
+                let mut tier = 0;
+                let mut gains = [0_u64; 2];
                 for hit in &report.sprite_hits {
                     self.score.award_round_bonus(self.round, hit.points);
                 }
                 if !self.round.is_some_and(|r| r.finished()) {
                     self.cuts = self.cuts.saturating_add(report.removed.len() as u64);
                     for &original in &report.removed {
+                        let before = self.score.score;
+                        let wild_hit = self.score.targets.get(&original).is_some_and(|t| t.2)
+                            || self.score.target_boosted(original);
                         if let Some(accepted) = self.score.hit_chain(original) {
-                            rewards.push((original, self.score.last_chain_total_points()));
+                            tier = tier.max(self.score.last_hit_tier());
+                            for (total, gain) in gains.iter_mut().zip(self.score.last_hit_gains()) {
+                                *total = total.saturating_add(gain);
+                            }
+                            let reward = if wild_hit {
+                                self.score.score - before
+                            } else {
+                                self.score.last_chain_total_points()
+                            };
+                            rewards.push((original, reward));
                             if !accepted && self.score.cat_wild_remaining() <= 0. {
                                 self.display.notice(scene, "PLNO".into());
                             }
                         }
                     }
-                    self.display.sync_chains(scene, &self.score.chains);
+                    self.display
+                        .sync_chains_with_gains(scene, &self.score.chains, gains);
                     if self.score.triples > triples_before {
                         scene.trigger_combo_sprites();
-                        self.audio.emit("combo_triple", None, 0.45, 1., 3);
+                    }
+                    // One accent per sweep, even when both stocks finish together.
+                    if tier >= 3 {
+                        let pitch = match tier {
+                            3 => 1.,
+                            4 => 1.19,
+                            _ => 1.5,
+                        };
+                        self.audio.emit("combo_triple", None, 0.45, pitch, 3);
                     }
                     self.refresh_indicators(scene);
                 }
@@ -516,7 +594,7 @@ impl Game {
         self.flying.retain(|id| scene.object_exists(*id));
         self.fragments.retain(|id| scene.object_exists(*id));
         self.glints.retain(|id| scene.object_exists(*id));
-        self.score.targets.retain(|id, _| scene.object_exists(*id));
+        self.score.retain_targets(|id| scene.object_exists(id));
         self.update_panels(scene);
         Ok(())
     }
@@ -539,7 +617,7 @@ impl Game {
         recipes: &[Recipe],
         glints: bool,
     ) -> Result<usize, String> {
-        self.spawn_with_limit(scene, recipes, glints, 10)
+        self.spawn_with_limit(scene, recipes, glints, crate::wild::MAX_FLYING, None)
     }
 
     fn spawn_with_limit(
@@ -548,6 +626,7 @@ impl Game {
         recipes: &[Recipe],
         glints: bool,
         limit: usize,
+        replacement: Option<usize>,
     ) -> Result<usize, String> {
         self.flying.retain(|id| scene.object_exists(*id));
         if recipes.len() + self.flying.len() > limit {
@@ -555,8 +634,25 @@ impl Game {
         }
         let mut spawned = 0;
         for (index, r) in recipes.iter().enumerate() {
-            let fruit = self.catalog.get(&r.fruit).ok_or("Unknown Neon fruit")?;
-            let cursor = self.cursors.entry(r.fruit.clone()).or_default();
+            let is_wild = replacement == Some(index);
+            let mut fruit = self.catalog.get(&r.fruit).ok_or("Unknown Neon fruit")?;
+            if is_wild {
+                if let Some(matched) = self
+                    .score
+                    .chains
+                    .iter()
+                    .flatten()
+                    .min_by_key(|c| c.count)
+                    .and_then(|c| {
+                        self.catalog
+                            .values()
+                            .find(|f| f.label == c.kind && f.name != "wild")
+                    })
+                {
+                    fruit = matched;
+                }
+            };
+            let cursor = self.cursors.entry(fruit.name.clone()).or_default();
             let variant = &fruit.variants[*cursor % fruit.variants.len()];
             *cursor = (*cursor + 1) % fruit.variants.len();
             let cap = if self.solid {
@@ -596,10 +692,7 @@ impl Game {
                     ..Default::default()
                 },
             );
-            if !self
-                .score
-                .register(id, &fruit.label, fruit.points, fruit.name == "wild")
-            {
+            if !self.score.register(id, &fruit.label, fruit.points, is_wild) {
                 return Err("Invalid native combo target".into());
             }
             scene.set_projectile(id, Vec3::from_array(r.velocity), r.gravity, 0.);
@@ -614,6 +707,9 @@ impl Game {
             };
             scene.set_object_spin(id, spin);
             scene.schedule_remove_object(id, r.lifetime);
+            if is_wild {
+                self.wild.launch(id);
+            }
             self.flying.push(id);
             self.shots += 1;
             spawned += 1;
@@ -679,9 +775,6 @@ impl Game {
             .filter(|f| f.name != "wild")
             .collect::<Vec<_>>();
         catalog.sort_by_key(|f| f.points);
-        if let Some(wild) = self.catalog.get("wild") {
-            catalog.push(wild);
-        }
         for (row, fruit) in catalog.into_iter().enumerate() {
             for slot in 0..3 {
                 if let Some(id) = self.refs["galleryIcons"]

@@ -9,6 +9,32 @@ export function playbackServerTime(playback, meta) {
     return meta.sampledAt + (playback.timeMs - meta.sourceSampledAt);
 }
 
+// Convert the selected phone frame back to the source clock once. Subsequent
+// clock corrections must not move a hand across an unchanged camera image.
+export class BladeExposure {
+    reset() { this.capture = this.source = this.head = this.session = null; }
+    sample(meta, capture, shift, valid) {
+        const head = meta?.state?.head?.position;
+        if (!valid || !head || !Number.isFinite(capture) || !Number.isFinite(shift) ||
+            !Number.isFinite(meta.sourceSampledAt) || !Number.isFinite(meta.sampledAt)) {
+            this.reset();
+            return null;
+        }
+        if (this.head && (this.session !== meta.session ||
+            Math.hypot(...head.map((x,i)=>x-this.head[i])) > .4)) {
+            this.reset();
+            return null;
+        }
+        this.head = head;
+        this.session = meta.session;
+        if (capture !== this.capture) {
+            this.capture = capture;
+            this.source = meta.sourceSampledAt + (capture + shift - meta.sampledAt);
+        }
+        return this.source;
+    }
+}
+
 // Only the compositor uses this sample. Match the body plane to the image
 // between two actual poses, without committing any future gameplay or audio.
 export function bodySample(current, next, exposure) {
@@ -93,14 +119,14 @@ export class CameraSceneSync {
         return latest;
     }
 
-    takeFor(sceneAt, allowDegraded = false, sceneOffsetMs = 0, displayedCaptureAt = null) {
+    takeFor(sceneAt, allowDegraded = false, sceneOffsetMs = 0, displayedCaptureAt = null, through = Infinity) {
         if (!Number.isFinite(sceneAt)) return allowDegraded ? this.takeLatest() : null;
         // The measured offset maps a phone capture timestamp to the corresponding scene pose.
         const cameraAt = sceneAt - sceneOffsetMs;
+        const limit = Math.min(cameraAt + PRESENT_AHEAD_MS, through - sceneOffsetMs);
         if (sceneOffsetMs !== 0 && this.queue.length) {
             // After a gap the closest frame can still be too far in the future.
             // Keep it queued and use the last eligible exposure in the meantime.
-            const limit = cameraAt + PRESENT_AHEAD_MS;
             if (this.queue[0].captureAt > limit) return null;
             let closest = 0;
             while (closest + 1 < this.queue.length && this.queue[closest + 1].captureAt <= limit &&
@@ -115,7 +141,7 @@ export class CameraSceneSync {
             return null;
         }
         let frame = null;
-        while (this.queue.length && this.queue[0].captureAt <= sceneAt + PRESENT_AHEAD_MS) {
+        while (this.queue.length && this.queue[0].captureAt <= limit) {
             frame?.release?.();
             frame = this.queue.shift();
         }

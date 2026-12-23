@@ -23,7 +23,7 @@ test('iPhone station pairs, routes calibrated views and shares only the latest c
         const route=req.url.split('?')[0];routes.push(route);
         if(route==='/status')return res.end(JSON.stringify({cameraId:phone.cameraId,sequence:7}));
         res.writeHead(200,{'Content-Type':'application/x-neon-matte','X-Capture-Time-Ms':String(Date.now()),
-            'X-Camera-Id':phone.cameraId,'X-Frame-Sequence':'7'}).end('packed matte');
+            'X-Camera-Id':phone.cameraId,'X-Frame-Sequence':'7','X-Clock-Bound-Ms':'unknown'}).end('packed matte');
     });
     feed.listen(0,'127.0.0.1');await once(feed,'listening');
     const gateway=await createLanViewer({host:'127.0.0.1',port:0,upstream:upstream.url,
@@ -62,6 +62,7 @@ test('iPhone station pairs, routes calibrated views and shares only the latest c
     assert.equal((await get('/camera/mobile/frame?after=bad')).status,400);
     const pairFrames=await Promise.all([get('/camera/mobile/frame?packed=1'),get('/camera/mobile/frame?packed=1')]);
     for(const f of pairFrames){
+        assert.equal(f.headers.get('x-clock-bound-ms'),'unknown');
         assert.equal(f.headers.get('x-frame-sequence'),'7');assert.equal(await f.text(),'packed matte');
     }
     assert.deepEqual(routes,['/packed']);

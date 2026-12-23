@@ -80,6 +80,7 @@ test('iPhone pairing gates upload and the loopback feed keeps the latest packet'
   assert.equal(response.headers.get('Content-Type'), 'application/x-neon-matte');
   assert.equal(response.headers.get('X-Capture-Time-Ms'), String(capturedAt));
   assert.equal(response.headers.get('X-Frame-Sequence'), '1');
+  assert.equal(response.headers.get('X-Clock-Bound-Ms'), '8');
   assert.equal(response.headers.get('X-Camera-Id'), 'iphone-rear-1x');
   assert.deepEqual(Buffer.from(await response.arrayBuffer()), Buffer.concat([header.subarray(0, 4), rgb, mask]));
   assert.equal((await fetch(feed + '/packed?after=1')).status, 204);

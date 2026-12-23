@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {SceneInbox} from '../tools/scene-observer/scene-inbox.mjs';
+import {SceneInbox,canReuseSceneAssets} from '../tools/scene-observer/scene-inbox.mjs';
 import {WireCache} from '../tools/scene-observer/protocol.mjs';
 const fixture=async name=>new Uint8Array(await readFile(new URL(`fixtures/native-scene/${name}.nwr`,import.meta.url)));
 test('unrendered cut publications retain introduced assets and only the latest state',async()=>{
@@ -46,4 +46,17 @@ test('buffered backlog fails explicitly rather than discarding required assets',
  const count=new SceneInbox({buffered:true,maxFrames:1});count.receive(frame);
  const cut=await fixture('cut');assert.throws(()=>count.receive({meta:{},wire:cut}),/backlog/);
  assert.ok(count.take());assert.equal(count.take(),null);
+});
+
+test('reconnects reuse the renderer but a new Neon process invalidates mesh IDs',()=>{
+    const first='scene-83-1760000000000000000-0';
+    assert.equal(canReuseSceneAssets('game','next-game'),true);
+    assert.equal(canReuseSceneAssets(first,first),true);
+    assert.equal(canReuseSceneAssets(first,'scene-83-1760000000000000001-1'),true);
+    assert.equal(canReuseSceneAssets('83-101-9','83-110-12'),true);
+    assert.equal(canReuseSceneAssets(first,'scene-84-1760000000000000001-1'),false);
+    assert.equal(canReuseSceneAssets(first,'scene-83-1760000000000000001-0'),false);
+    assert.equal(canReuseSceneAssets('83-101-9','83-110-0'),false);
+    assert.equal(canReuseSceneAssets('game',first),false);
+    assert.equal(canReuseSceneAssets(first,'game'),false);
 });

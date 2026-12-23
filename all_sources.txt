@@ -2545,6 +2545,7 @@ pub struct ComboDisplay {
     chain_pulse: [f32; 2],
     pub chain_mode: bool,
     chain_rows: [Option<Row>; 2],
+    chain_icon_override: Option<usize>,
     symbols: Vec<Symbol>,
     frame_asset: u32,
     origin: Vec3,
@@ -2728,6 +2729,7 @@ impl ComboDisplay {
             chain_pulse: [0.; 2],
             chain_mode,
             chain_rows: [None, None],
+            chain_icon_override: None,
             symbols,
             frame_asset,
             origin: vector("origin", [0., 1.5, -2.])?,
@@ -2854,19 +2856,63 @@ impl ComboDisplay {
             scene.set_opacity(id, 0., 8., 0., -1.);
         }
     }
+    /// Swap only the artwork during a temporary power-up. The row kind,
+    /// saved value and creation order still belong to the scoring system.
+    pub fn set_chain_icon_override(
+        &mut self,
+        scene: &mut Scene,
+        kind: Option<&str>,
+        chains: &[Option<crate::xr_round::FruitChain>; 2],
+    ) {
+        let next = kind.and_then(|k| self.symbols.iter().position(|s| s.kind == k));
+        if next == self.chain_icon_override {
+            return;
+        }
+        self.chain_icon_override = next;
+        for row in self.chain_rows.iter_mut().flatten() {
+            for id in row.icons.drain(..) {
+                scene.remove_object(id);
+            }
+        }
+        self.sync_chains(scene, chains);
+    }
+
     pub fn sync_chains(
         &mut self,
         scene: &mut Scene,
         chains: &[Option<crate::xr_round::FruitChain>; 2],
     ) {
+        self.sync_chains_with_gains(scene, chains, [0; 2]);
+    }
+    /// A single swing may bank a full row and start its successor.
+    pub fn sync_chains_with_gains(
+        &mut self,
+        scene: &mut Scene,
+        chains: &[Option<crate::xr_round::FruitChain>; 2],
+        gains: [u64; 2],
+    ) {
         let mut hit = false;
+        let boost_active = self.xp_status.unwrap_or(0) > 0;
         for (index, chain) in chains.iter().enumerate() {
             let kind = chain.as_ref().map_or("", |c| c.kind.as_str());
             let count = chain.as_ref().map_or(0, |c| c.count);
             if count > 0
-                && self.chain_rows[index]
-                    .as_ref()
-                    .is_some_and(|r| r.count > 0 && r.kind != kind)
+                && self.chain_rows[index].as_ref().is_some_and(|row| {
+                    if row.count == 0 || row.kind == kind {
+                        return false;
+                    }
+                    let previous = u64::from(row.count)
+                        .saturating_mul(crate::xr_round::CHAIN_HIT_POINTS)
+                        .saturating_add(row.earned_bonus);
+                    // Rebuild icons in place when a boost relabels a growing stock.
+                    let relabeled = boost_active
+                        && gains[index] > 0
+                        && count > row.count
+                        && chain.as_ref().is_some_and(|chain| {
+                            chain.total_points() == previous.saturating_add(gains[index])
+                        });
+                    !relabeled
+                })
             {
                 let old = self.chain_rows[index].take().unwrap();
                 self.retire_row(scene, old, index);
@@ -2874,17 +2920,19 @@ impl ComboDisplay {
             let row =
                 self.chain_rows[index].get_or_insert_with(|| Row::new(String::new(), 0, false, 0));
             let new_hit = count > 0 && (row.kind != kind || count > row.count);
-            if let Some(id) =
-                self.xp_stock_labels[index].filter(|_| self.xp_status.unwrap_or(0) > 0)
-            {
-                if new_hit {
+            if let Some(id) = self.xp_stock_labels[index].filter(|_| boost_active) {
+                if new_hit || gains[index] > 0 {
                     let previous =
                         u64::from(row.count) * crate::xr_round::CHAIN_HIT_POINTS + row.earned_bonus;
-                    let gain = chain
-                        .as_ref()
-                        .unwrap()
-                        .total_points()
-                        .saturating_sub(previous);
+                    let gain = if gains[index] > 0 {
+                        gains[index]
+                    } else {
+                        chain
+                            .as_ref()
+                            .unwrap()
+                            .total_points()
+                            .saturating_sub(previous)
+                    };
                     scene.update_info_panel(
                         id,
                         &[("XP PAYOUT", format!("X{CAT_BOOST_MULTIPLIER}  +{gain}"))],
@@ -2923,7 +2971,11 @@ impl ComboDisplay {
                 };
                 row.frames.push(id);
             }
-            if let Some(symbol) = self.symbols.iter().find(|s| s.kind == kind) {
+            if let Some(symbol) = self
+                .chain_icon_override
+                .map(|i| &self.symbols[i])
+                .or_else(|| self.symbols.iter().find(|s| s.kind == kind))
+            {
                 while row.icons.len() > (count as usize).min(MAX_CHAIN_ICONS) {
                     if let Some(id) = row.icons.pop() {
                         scene.remove_object(id);
@@ -3224,6 +3276,7 @@ impl ComboDisplay {
         scene.set_emission(id, 4.);
     }
     pub fn reset(&mut self, scene: &mut Scene) {
+        self.chain_icon_override = None;
         if self.chain_mode {
             self.sync_xp_status(scene, false, 0.);
             self.clear_rows(scene);
@@ -3424,6 +3477,78 @@ mod tests {
         (scene, display)
     }
     #[test]
+    fn temporary_wild_art_restores_both_rows_without_replacing_their_rewards() {
+        let (mut scene, mut display) = fixture();
+        display.chain_mode = true;
+        let wild = scene
+            .register_mesh_variants(
+                &[0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0., 1.],
+                &[0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3],
+                &[0., 1., 0., 0., 1., 0., 0., 1., 0., 0., 1., 0.],
+                false,
+            )
+            .unwrap();
+        display.symbols[2].asset = wild;
+        let chains = ["A", "B"].map(|kind| {
+            Some(crate::xr_round::FruitChain {
+                kind: kind.into(),
+                count: 3,
+                points: 10,
+                earned_bonus: Some(10),
+            })
+        });
+        display.sync_chains(&mut scene, &chains);
+        let count = scene.objects().len();
+        for kind in [Some("W"), Some("W"), None] {
+            display.set_chain_icon_override(&mut scene, kind, &chains);
+            assert!(display.retired.is_none());
+            assert_eq!(scene.objects().len(), count);
+            for (row, want) in display.chain_rows.iter().flatten().zip(["A", "B"]) {
+                assert_eq!(row.kind, want);
+                assert_eq!(row.earned_bonus, 10);
+                assert_eq!(row.icons.len(), 3);
+                assert!(row
+                    .icons
+                    .iter()
+                    .all(|id| (scene.variant_instances[id].0 == wild) == kind.is_some()));
+            }
+        }
+    }
+
+    #[test]
+    fn boosted_symbol_change_keeps_growing_stock_and_replaces_its_icon() {
+        let (mut scene, mut display) = fixture();
+        display.chain_mode = true;
+        let mut score = crate::xr_round::ComboScore::default();
+        score.set_boost_rows([("A", 120), ("B", 100)]);
+        assert!(score.register(1, "W", 50, true));
+        assert_eq!(score.hit_chain(1), Some(true));
+        display.sync_chains(&mut scene, &score.chains);
+        let old_row = display.chain_rows[0].as_ref().unwrap();
+        let (frame, wild_icon) = (old_row.frames[0], old_row.icons[0]);
+
+        score.activate_cat_wild();
+        display.sync_xp_status(&mut scene, false, score.cat_wild_remaining());
+        assert!(score.register(2, "W", 50, true));
+        assert_eq!(score.hit_chain(2), Some(true));
+        display.sync_chains_with_gains(&mut scene, &score.chains, score.last_hit_gains());
+
+        assert!(display.retired.is_none());
+        assert!(!scene.object_exists(wild_icon));
+        let first = display.chain_rows[0].as_ref().unwrap();
+        assert_eq!(
+            (first.kind.as_str(), first.count, first.earned_bonus),
+            ("A", 2, 250)
+        );
+        assert_eq!(first.frames[0], frame);
+        let second = display.chain_rows[1].as_ref().unwrap();
+        assert_eq!(
+            (second.kind.as_str(), second.count, second.earned_bonus),
+            ("B", 1, 210)
+        );
+    }
+
+    #[test]
     fn xp_status_tracks_sip_countdown_and_expiry() {
         let (mut scene, mut display) = fixture();
         display.sync_xp_status(&mut scene, true, 0.);
@@ -3449,6 +3574,14 @@ mod tests {
                 .get_mut(&label)
                 .unwrap()
                 .update(vec![("XP PAYOUT", "X2  +260".into())]));
+        }
+        display.sync_chains_with_gains(&mut scene, &[None, None], [180, 360]);
+        for (label, gain) in ids.into_iter().zip([180, 360]) {
+            assert!(!scene
+                .info_panels
+                .get_mut(&label)
+                .unwrap()
+                .update(vec![("XP PAYOUT", format!("X2  +{gain}"))]));
         }
         display.sync_xp_status(&mut scene, false, 0.);
         assert_eq!(scene.objects()[&id].opacity, 0.);
@@ -26397,6 +26530,68 @@ impl GltfGpu {
         model.last_pose = Some(stamp);
         Ok(bytes)
     }
+    fn draw_variant(
+        &self,
+        key: PipelineKey,
+        d: &Draw,
+        material: &Material,
+        blend: bool,
+        instanced: bool,
+        translated: bool,
+    ) -> Variant {
+        Variant {
+            cheap_fragment: self.experiment == 1,
+            key,
+            texture_mask: material.texture_mask,
+            opaque_unclipped: material.alpha == AlphaMode::Opaque && !key.clipped && !key.shadow,
+            topology: d.topology,
+            strip_index_format: matches!(
+                d.topology,
+                wgpu::PrimitiveTopology::LineStrip | wgpu::PrimitiveTopology::TriangleStrip
+            )
+            .then_some(d.index_format),
+            blend,
+            double_sided: material.double_sided,
+            negative: d.negative,
+            skinned: d.skin.is_some(),
+            instanced,
+            translated,
+            compact_vertex: d.rigid,
+            omit_color: d.omit_color,
+        }
+    }
+
+    /// Prepare the first unbatched, alpha-tested sprite with both windings
+    /// just as the first visible frame would, without touching the draw queue.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn prewarm_sprites<'a>(
+        &mut self,
+        device: &wgpu::Device,
+        key: PipelineKey,
+        models: impl Iterator<Item = &'a GpuModel>,
+    ) {
+        for model in models {
+            for draw in &model.draws {
+                let material = &model.materials[draw.material];
+                if material.alpha == AlphaMode::Mask {
+                    let variant = self.draw_variant(key, draw, material, false, false, false);
+                    self.ensure_pipeline_pair(device, variant);
+                }
+            }
+        }
+    }
+
+    fn ensure_pipeline_pair(&mut self, device: &wgpu::Device, variant: Variant) {
+        self.ensure_pipeline(device, variant);
+        self.ensure_pipeline(
+            device,
+            Variant {
+                negative: !variant.negative,
+                ..variant
+            },
+        );
+    }
+
     fn ensure_pipeline(&mut self, device: &wgpu::Device, variant: Variant) {
         if self.pipelines.contains_key(&variant) {
             return;
@@ -27241,28 +27436,7 @@ impl GltfGpu {
             let d = &model.draws[first.draw];
             let material = &model.materials[d.material];
             let instanced = group.len() > 1;
-            let variant = Variant {
-                cheap_fragment: self.experiment == 1,
-                key,
-                texture_mask: material.texture_mask,
-                opaque_unclipped: material.alpha == AlphaMode::Opaque
-                    && !key.clipped
-                    && !key.shadow,
-                topology: d.topology,
-                strip_index_format: matches!(
-                    d.topology,
-                    wgpu::PrimitiveTopology::LineStrip | wgpu::PrimitiveTopology::TriangleStrip
-                )
-                .then_some(d.index_format),
-                blend,
-                double_sided: material.double_sided,
-                negative: d.negative,
-                skinned: d.skin.is_some(),
-                instanced,
-                translated,
-                compact_vertex: d.rigid,
-                omit_color: d.omit_color,
-            };
+            let variant = self.draw_variant(key, d, material, blend, instanced, translated);
             let mut stats = self.counters.get();
             if !instanced && d.uploaded_uniform.get() != d.last_uniform {
                 queue.write_buffer(&d.uniform, 0, as_bytes(&[d.last_uniform]));
@@ -27512,14 +27686,7 @@ impl GltfGpu {
                     stats.fine_prepared_rows_created += 1;
                 }
                 self.counters.set(stats);
-                self.ensure_pipeline(device, variant);
-                self.ensure_pipeline(
-                    device,
-                    Variant {
-                        negative: !variant.negative,
-                        ..variant
-                    },
-                );
+                self.ensure_pipeline_pair(device, variant);
                 stats = self.counters.get();
                 stages.switch(Some(4));
                 let row = Rc::new(PreparedDraw {
@@ -29802,7 +29969,6 @@ impl PreparedGlowMesh {
         (!prepared.vertices.is_empty()).then_some(prepared)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn from_segments(segments: &[[[f32; 3]; 3]]) -> Option<Self> {
         let mut prepared = Self {
             vertices: Vec::new(),
@@ -35853,6 +36019,49 @@ impl SceneRenderer {
             glow.prewarm(&self.device, color_format, depth_format);
         }
         self.effects = Some(effects);
+    }
+
+    /// Warm alpha-tested sprites for both native paths. The floor can leave
+    /// either eye's view, bypassing SSR and its material-mask attachment.
+    /// No scene changes or GPU submissions.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn prewarm_masked_sprites(
+        &mut self,
+        color_format: wgpu::TextureFormat,
+        depth_format: wgpu::TextureFormat,
+        negative_projection: bool,
+    ) {
+        let mut colors = [[0.; 3]; MAX_LIGHTS];
+        for (color, light) in colors.iter_mut().zip(self.scene.lights().values()) {
+            *color = light.color.to_array();
+        }
+        let key = super::gltf_gpu::PipelineKey {
+            format: color_format,
+            depth_format,
+            reflected: negative_projection,
+            clipped: false,
+            material_mask: true,
+            packed_depth: false,
+            shadow: false,
+            single_static_shadow: false,
+            light_class: crate::render_lights::LightClass::from_colors(
+                colors,
+                self.appearance.enabled(),
+            ),
+        };
+        for material_mask in [true, false] {
+            self.gltf_gpu.prewarm_sprites(
+                &self.device,
+                super::gltf_gpu::PipelineKey {
+                    material_mask,
+                    ..key
+                },
+                self.scene
+                    .sprite_ids
+                    .iter()
+                    .filter_map(|id| self.gltf_models.get(id)),
+            );
+        }
     }
 
     fn ensure_color_pipelines(&mut self, key: ColorPipelineKey, effects: &wgpu::BindGroupLayout) {
@@ -46184,7 +46393,21 @@ pub struct CutReport {
     pub object_candidates: usize,
     pub bvh_nodes: usize,
     pub triangle_tests: usize,
-    piece_directions: Vec<Vec3>,
+    pub(crate) piece_directions: Vec<Vec3>,
+}
+impl CutReport {
+    /// World-space split axis for effects. Match the source even on multi-hit sweeps.
+    pub fn split_direction(&self, scene: &SceneManager, original: u32) -> Option<Vec3> {
+        self.pieces
+            .iter()
+            .zip(&self.piece_directions)
+            .find_map(|(id, direction)| {
+                let (source, _) = scene.cut_lineage.get(id)?;
+                (*source == original)
+                    .then(|| direction.try_normalize())
+                    .flatten()
+            })
+    }
 }
 #[derive(PartialEq)]
 pub struct CutSnapshot {
@@ -46639,6 +46862,18 @@ impl SceneManager {
         {
             self.static_revision = self.static_revision.wrapping_add(1);
         }
+    }
+    /// Swap the artwork on a live cut target without hiding its future fragments.
+    pub fn set_cut_proxy_hidden(&mut self, id: u32, hidden: bool) -> bool {
+        if !self.is_cuttable(id) || self.fading_pieces.contains_key(&id) {
+            return false;
+        }
+        let Some(object) = self.objects.get_mut(&id) else {
+            return false;
+        };
+        object.visual_fade = if hidden { 0. } else { 1. };
+        self.changed(id);
+        true
     }
     /// Vertex-color emission for primitive/triangle meshes; glTF owns its materials.
     pub fn set_emission(&mut self, id: u32, intensity: f32) -> bool {
@@ -47388,6 +47623,40 @@ impl SceneManager {
     pub fn add_triangle_mesh(&mut self, mesh: crate::cutting::CutMesh) -> Result<u32, String> {
         self.add_mesh_data(mesh.into())
     }
+    /// One immutable decorative asset for many instances, optionally using
+    /// authored halo strokes. No contact hull or per-instance geometry.
+    pub fn register_visual_mesh(
+        &mut self,
+        mesh: crate::cutting::CutMesh,
+        segments: &[[[f32; 3]; 3]],
+    ) -> Result<u32, String> {
+        if segments.len() > crate::cutting::MAX_TRIANGLES {
+            return Err("Invalid authored halo size".into());
+        }
+        let colors: Vec<_> = mesh
+            .triangles
+            .iter()
+            .map(|t| t.color.extend(1.).to_array())
+            .collect();
+        let data = crate::cutting_mesh::MeshData::visual_only(mesh);
+        #[cfg(any(target_arch = "wasm32", feature = "native-render"))]
+        if !segments.is_empty() {
+            let glow = crate::render::neon_glow::PreparedGlowMesh::from_segments(segments)
+                .ok_or("Invalid authored halo segments")?;
+            data.set_prepared_glow(Some(glow));
+        }
+        let id = self.allocate_id().ok_or("Mesh asset IDs exhausted")?;
+        self.mesh_variants.insert(
+            id,
+            MeshVariants {
+                variants: vec![data].into(),
+                colors: colors.into(),
+                registered: true,
+                varying_triangles: Vec::new().into(),
+            },
+        );
+        Ok(id)
+    }
     /// Internal visual fragments: no blade contacts, projectile motion or re-cutting.
     pub(crate) fn add_visual_triangle_mesh(
         &mut self,
@@ -47466,6 +47735,13 @@ impl SceneManager {
         self.render_revision = self.render_revision.wrapping_add(1);
         Ok(())
     }
+    /// Blade contacts still move spent fragments after their last allowed cut.
+    pub(crate) fn contact_meshes(&self) -> impl Iterator<Item = (&u32, &TriangleObject)> {
+        self.triangle_meshes
+            .iter()
+            .filter(|(id, mesh)| mesh.cuttable || self.projectiles.contains_key(id))
+    }
+
     pub fn is_cuttable(&self, id: u32) -> bool {
         self.triangle_meshes.get(&id).is_some_and(|o| o.cuttable)
     }
@@ -51535,6 +51811,10 @@ pub(crate) struct ScenePlayback {
     lag_duration_ms: f64,
     was_starved: bool,
     corrections: BTreeMap<u32, PoseCorrection>,
+    exposure: Option<f64>,
+    collect_blades: bool,
+    blades: BTreeMap<u32, VecDeque<(f64, PlaybackPose)>>,
+    matched_blades: usize,
     error: Option<String>,
 }
 impl ScenePlayback {
@@ -51554,6 +51834,61 @@ struct PlaybackPose {
     rotation: Quat,
     position: Vec3,
 }
+// Only retain transforms of contact-enabled blades. Never rewind a publication,
+// reveal a future object or replay an event to align a hand with a camera image.
+fn tracked_blade(o: &SceneObject) -> bool {
+    o.blade_contact_response && !o.render_options.is_static && o.opacity > 0.
+}
+
+fn exposure_pose(p: &ScenePlayback, id: u32, source: &SceneObject) -> Option<PlaybackPose> {
+    let at = p.exposure?;
+    if (p.time? - at).abs() > 120. {
+        return None;
+    }
+    let history = p.blades.get(&id)?;
+    let &(mut from, mut a) = history.front()?;
+    if at < from {
+        return None;
+    }
+    if at == from {
+        return Some(a);
+    }
+    // A selected image may slightly lead the playback cursor. Look only at
+    // poses on the same continuous track, including not-yet-committed frames.
+    let upcoming = p.queue.iter().map(|next| {
+        let o = get(&next.frame.objects, id)?;
+        if next.locals.contains(&id)
+            || next.frame.new_triangles.contains_key(&id)
+            || next.frame.new_panels.contains_key(&id)
+            || !tracked_blade(o)
+            || o.mesh != source.mesh
+            || o.local_bounds != source.local_bounds
+        {
+            return None;
+        }
+        Some((next.time, pose(o)?))
+    });
+    for pair in history.iter().skip(1).copied().map(Some).chain(upcoming) {
+        let (to, b) = pair?;
+        if !(0.001..=120.).contains(&(to - from))
+            || (a.scale * b.scale).min_element() <= 0.
+            || a.position.distance(b.position) > p.max_distance
+        {
+            return None;
+        }
+        if at <= to {
+            let t = ((at - from) / (to - from)) as f32;
+            return Some(PlaybackPose {
+                position: a.position.lerp(b.position, t),
+                rotation: a.rotation.slerp(b.rotation, t),
+                scale: a.scale.lerp(b.scale, t),
+            });
+        }
+        (from, a) = (to, b);
+    }
+    None
+}
+
 fn pose(object: &SceneObject) -> Option<PlaybackPose> {
     let m = Mat4::from_cols_array_2d(&object.render_data.instance.model);
     if !m.is_finite() || m.determinant().abs() < 1e-10 {
@@ -51685,6 +52020,28 @@ fn write_pose(object: &mut SceneObject, source: &SceneObject, p: PlaybackPose) -
     true
 }
 impl SceneManager {
+    /// Keep sampling during a missed camera frame. Only reset history on loss
+    /// of tracking, camera changes or calibration/session boundaries.
+    pub fn set_blade_exposure(
+        &mut self,
+        time: Option<f64>,
+        keep_history: bool,
+    ) -> Result<(), String> {
+        if time.is_some_and(|t| !t.is_finite()) {
+            return Err("Invalid camera timestamp".into());
+        }
+        let p = &mut self.scene_playback;
+        p.exposure = time;
+        p.collect_blades = time.is_some() || keep_history;
+        if !p.collect_blades {
+            p.blades.clear();
+        }
+        if time.is_none() {
+            p.matched_blades = 0;
+        }
+        Ok(())
+    }
+
     /// Delay 0 resets the timeline; updating an enabled delay preserves its clock.
     pub fn set_scene_playback(
         &mut self,
@@ -51749,6 +52106,8 @@ impl SceneManager {
         if p.last_time.is_some_and(|t| sampled_at_ms - t > 1000.) {
             p.time = Some(p.time.unwrap().max(sampled_at_ms - p.delay));
             p.rebufferings += 1;
+            p.blades.clear();
+            p.exposure = None;
             // Explicit long-gap discontinuity: no pose error may bridge it.
             p.was_starved = false;
             p.corrections.clear();
@@ -51768,7 +52127,7 @@ impl SceneManager {
         let p = &self.scene_playback;
         serde_json::json!({"enabled":p.enabled(),"timeMs":p.time,"sequence":self.wire_state.sequence.to_string(),
             "extrapolating":p.time.zip(p.last_time).is_some_and(|(time,latest)|time>latest),
-            "queued":p.queue.len(),"bufferBytes":p.bytes,"underruns":p.underruns,"rebufferings":p.rebufferings,"error":p.error})
+            "matchedBlades":p.matched_blades,"queued":p.queue.len(),"bufferBytes":p.bytes,"underruns":p.underruns,"rebufferings":p.rebufferings,"error":p.error})
     }
     pub(crate) fn update_scene_playback(&mut self, dt: f32) {
         if !dt.is_finite() || dt <= 0. || self.scene_playback.error.is_some() {
@@ -51818,6 +52177,7 @@ impl SceneManager {
         } else {
             BTreeMap::new()
         };
+        p.matched_blades = 0;
         let mut crossed_breaks = BTreeSet::new();
         while p
             .queue
@@ -51852,6 +52212,29 @@ impl SceneManager {
                 p.error = Some(error);
                 break;
             }
+            if p.collect_blades {
+                p.blades.retain(|id, _| {
+                    !current.breaks.contains(id)
+                        && current.objects.get(id).is_some_and(tracked_blade)
+                });
+                for (&id, o) in &current.objects {
+                    if !tracked_blade(o) {
+                        continue;
+                    }
+                    let Some(sample) = pose(o) else {
+                        p.blades.remove(&id);
+                        continue;
+                    };
+                    let h = p.blades.entry(id).or_default();
+                    if h.back().is_some_and(|(t, _)| current.time - t > 120.) {
+                        h.clear();
+                    }
+                    if h.len() >= 16 {
+                        h.pop_front();
+                    }
+                    h.push_back((current.time, sample));
+                }
+            }
             p.previous = p.current.take();
             p.current = Some(current);
         }
@@ -51884,7 +52267,13 @@ impl SceneManager {
                     let may_extrapolate = future.is_none()
                         && current.eligible.contains(&id)
                         && !source.render_options.is_static;
-                    if !may_extrapolate
+                    let aligned = if tracked_blade(source) {
+                        exposure_pose(&p, id, source)
+                    } else {
+                        None
+                    };
+                    if aligned.is_none()
+                        && !may_extrapolate
                         && !p.corrections.contains_key(&id)
                         && !displayed.contains_key(&id)
                         && object.render_data.instance.model == source.render_data.instance.model
@@ -51974,6 +52363,11 @@ impl SceneManager {
                             Quat::IDENTITY.slerp(correction.rotation, weight) * result.rotation;
                         result.scale *= Vec3::ONE.lerp(correction.scale, weight);
                     }
+                    if let Some(aligned) = aligned {
+                        result = aligned;
+                        p.corrections.remove(&id);
+                        p.matched_blades += 1;
+                    }
                     if write_pose(object, source, result) {
                         changed = true;
                         static_changed |= object.render_options.is_static;
@@ -52021,6 +52415,85 @@ mod tests {
         let mut scene = SceneManager::default();
         scene.set_scene_playback(100., 80., 2.).unwrap();
         scene
+    }
+    #[test]
+    fn playback_camera_pins_only_blades_without_rewinding_gameplay() {
+        let mut source = SceneManager::default();
+        let left = source.add_cube(Vec3::ZERO);
+        let right = source.add_cube(Vec3::ZERO);
+        let other = source.add_cube(Vec3::ZERO);
+        for id in [left, right] {
+            source.objects.get_mut(&id).unwrap().blade_contact_response = true;
+        }
+        let mut publisher = WirePublisher::default();
+        let mut m = mirror();
+        for i in 0..=24 {
+            let t = i as f32 * 0.02;
+            source.set_object_transform(left, -Vec3::X * t, -Vec3::Y * t, Vec3::ONE);
+            source.set_object_position(other, Vec3::X * t);
+            let f = capture(&mut source, &mut publisher, right, t, t);
+            m.enqueue_scene_publication(&f, i as f64 * 20., &[])
+                .unwrap();
+        }
+        m.set_blade_exposure(Some(330.), false).unwrap();
+        m.update(0.47); // scene at 370 ms, camera at 330 ms
+        assert_eq!(m.scene_playback.blades[&left].len(), 16);
+        assert_eq!(m.scene_playback.matched_blades, 2);
+        assert_eq!(m.wire_publication_sequence(), 19);
+        assert!((x(&m, other) - 0.37).abs() < 1e-5);
+        assert!((x(&m, right) - 0.33).abs() < 1e-5);
+        assert!((x(&m, left) + 0.33).abs() < 1e-5);
+        assert!(
+            pose(&m.objects[&right])
+                .unwrap()
+                .rotation
+                .angle_between(Quat::from_rotation_y(0.33))
+                < 0.001
+        );
+        m.update(0.02);
+        assert!((x(&m, left) + 0.33).abs() < 1e-5);
+        assert!((x(&m, other) - 0.39).abs() < 1e-5);
+        m.set_blade_exposure(Some(435.), false).unwrap();
+        m.update(0.02); // use a queued bracket, keep events on the 410 ms cursor
+        assert_eq!(m.wire_publication_sequence(), 21);
+        assert!((x(&m, right) - 0.435).abs() < 1e-5);
+        assert!((x(&m, other) - 0.41).abs() < 1e-5);
+        m.set_blade_exposure(Some(492.), false).unwrap();
+        m.update(0.01); // no extrapolation past 480 ms
+        assert_eq!(m.scene_playback.matched_blades, 0);
+        assert!((x(&m, right) - 0.42).abs() < 1e-5);
+        m.set_blade_exposure(None, true).unwrap();
+        m.update(0.005);
+        assert_eq!(m.scene_playback.matched_blades, 0);
+        m.set_blade_exposure(Some(380.), false).unwrap();
+        m.update(0.001);
+        assert!((x(&m, right) - 0.38).abs() < 1e-5);
+        m.set_blade_exposure(None, false).unwrap();
+        m.update(0.01);
+        assert!(m.scene_playback.blades.is_empty());
+        assert!((x(&m, right) - 0.436).abs() < 1e-5);
+    }
+    #[test]
+    fn playback_camera_rejects_gaps_teleports_and_lost_tracking() {
+        let mut source = SceneManager::default();
+        let id = source.add_cube(Vec3::ZERO);
+        source.objects.get_mut(&id).unwrap().blade_contact_response = true;
+        let mut publisher = WirePublisher::default();
+        let mut m = mirror();
+        for (t, x) in [(0., 0.), (150., 0.15), (180., 4.), (200., 4.1), (220., 4.2)] {
+            if t == 200. {
+                source.objects.get_mut(&id).unwrap().blade_contact_response = false;
+            }
+            let f = capture(&mut source, &mut publisher, id, x, 0.);
+            m.enqueue_scene_publication(&f, t, &[]).unwrap();
+        }
+        assert!(m.set_blade_exposure(Some(f64::NAN), false).is_err());
+        for (at, dt) in [(95., 0.18), (165., 0.08), (175., 0.03), (195., 0.02)] {
+            m.set_blade_exposure(Some(at), false).unwrap();
+            m.update(dt);
+            assert_eq!(m.scene_playback.matched_blades, 0);
+        }
+        assert!(m.scene_playback.blades.is_empty());
     }
     #[test]
     fn playback_source_time_is_independent_of_arrival_and_render_partition() {
@@ -61786,6 +62259,9 @@ impl RenderQueue {
         }
         for id in &candidates {
             let object = &scene.objects()[id];
+            if object.visual_fade == 0. {
+                continue;
+            }
             let options = object.render_options;
             let data = &object.render_data;
             let index = match object.mesh {
@@ -64128,6 +64604,10 @@ pub fn enqueue_scene_publication(
     local_ids: &[u32],
 ) -> Result<(), JsValue> {
     cutting_command(|scene| scene.enqueue_scene_publication(bytes, sampled_at_ms, local_ids))
+}
+#[wasm_bindgen]
+pub fn set_blade_exposure(source_ms: Option<f64>, keep_history: bool) -> Result<(), JsValue> {
+    cutting_command(|scene| scene.set_blade_exposure(source_ms, keep_history))
 }
 #[wasm_bindgen]
 pub fn scene_playback_state() -> Result<String, JsValue> {
@@ -67151,14 +67631,8 @@ impl TrackedController {
         scene.release_fragment_blade(id, sample.endpoints, !pressed);
         let previous_centers =
             std::mem::replace(&mut self.target_centers, Self::contact_centers(scene));
-        let target_positions = std::mem::replace(
-            &mut self.target_positions,
-            scene
-                .triangle_meshes()
-                .iter()
-                .map(|(&id, _)| (id, scene.objects()[&id].transform.position))
-                .collect(),
-        );
+        let target_positions =
+            std::mem::replace(&mut self.target_positions, Self::cut_positions(scene));
         let previous = self.previous.replace(sample);
         if !self.cutting || !pressed || previous.is_none() {
             self.grip_speed = GripSpeed::default();
@@ -67237,11 +67711,7 @@ impl TrackedController {
                 }
             }
         }
-        self.target_positions = scene
-            .triangle_meshes()
-            .iter()
-            .map(|(&id, _)| (id, scene.objects()[&id].transform.position))
-            .collect();
+        self.target_positions = Self::cut_positions(scene);
         // Do not smooth target teleports into apparently continuous motion.
         self.ribbons.retain(|id, _| {
             scene
@@ -67388,10 +67858,17 @@ impl TrackedController {
         Ok(report)
     }
 
+    // Decorative instances (including parked particles) never generate blade contacts.
+    fn cut_positions(scene: &SceneManager) -> BTreeMap<u32, Vec3> {
+        scene
+            .contact_meshes()
+            .map(|(&id, _)| (id, scene.objects()[&id].transform.position))
+            .collect()
+    }
+
     fn contact_centers(scene: &SceneManager) -> BTreeMap<u32, Vec3> {
         scene
-            .triangle_meshes()
-            .iter()
+            .contact_meshes()
             .map(|(&id, mesh)| {
                 let center = mesh.mesh.contact_center();
                 (
@@ -67550,6 +68027,11 @@ fn append_report(report: &mut CutReport, next: CutReport) {
     report.sprite_hits.extend(next.sprite_hits);
     report.removed.extend(next.removed);
     report.pieces.extend(next.pieces);
+    if report.piece_directions.is_empty() {
+        report.piece_directions = next.piece_directions;
+    } else {
+        report.piece_directions.extend(next.piece_directions);
+    }
     report.object_candidates += next.object_candidates;
     report.bvh_nodes += next.bvh_nodes;
     report.triangle_tests += next.triangle_tests;
@@ -67597,6 +68079,7 @@ mod tests {
         });
         next.removed.push(21);
         next.pieces.extend([22, 23]);
+        next.piece_directions.extend([Vec3::X, -Vec3::X]);
         append_report(&mut report, next);
         assert_eq!(
             report
@@ -67612,6 +68095,14 @@ mod tests {
         );
         assert_eq!(report.removed, vec![21]);
         assert_eq!(report.pieces, vec![22, 23]);
+        let mut tail = CutReport::default();
+        tail.pieces.extend([32, 33]);
+        tail.piece_directions.extend([Vec3::Y, -Vec3::Y]);
+        append_report(&mut report, tail);
+        assert_eq!(
+            report.piece_directions,
+            [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y]
+        );
     }
     fn setup() -> (SceneManager, TrackedController, u32, u32) {
         let mut scene = SceneManager::default();
@@ -67647,6 +68138,19 @@ mod tests {
         controller.bind(&mut scene, Some(sword), true).unwrap();
         (scene, controller, target, sword)
     }
+    #[test]
+    fn contact_history_keeps_physical_fragments_but_excludes_decorations() {
+        let (mut scene, _, id, _) = setup();
+        assert!(TrackedController::cut_positions(&scene).contains_key(&id));
+        assert!(TrackedController::contact_centers(&scene).contains_key(&id));
+        scene.set_cuttable(id, false, Vec3::X).unwrap();
+        assert!(TrackedController::cut_positions(&scene).contains_key(&id));
+        assert!(TrackedController::contact_centers(&scene).contains_key(&id));
+        scene.set_projectile(id, Vec3::ZERO, 0., 0.);
+        assert!(!TrackedController::cut_positions(&scene).contains_key(&id));
+        assert!(!TrackedController::contact_centers(&scene).contains_key(&id));
+    }
+
     fn physical_setup() -> (SceneManager, TrackedController, u32, u32) {
         let (mut scene, controller, target, sword) = setup();
         scene.set_object_position(target, Vec3::new(0., 1., -0.5));
@@ -67719,6 +68223,8 @@ mod tests {
             .update_timed(&mut scene, Some(edge_pose(0.8)), true, 1. / 30.)
             .unwrap();
         assert_eq!(cut.removed, vec![first]);
+        assert!(cut.split_direction(&scene, first).is_some());
+        assert!(cut.split_direction(&scene, second).is_none());
         assert_eq!(scene.blade_cut_state(second).1, Some(sword));
         let cut = controller
             .update(&mut scene, Some(edge_pose(1.1)), true)
@@ -70817,7 +71323,14 @@ pub struct ComboScore {
     display_kind: String,
     display_count: u32,
     chain_wild: [bool; 2],
-    last_chain_index: Option<usize>,
+    last_chain_total: u64,
+    chain_limit: Option<u32>,
+    boost_chain_bonus: bool,
+    boost_rows: Option<[(String, u32); 2]>,
+    // Only games with dedicated boost rows lock the drink to each launch.
+    boosted_targets: Vec<u32>,
+    last_hit_tier: u32,
+    last_hit_gains: [u64; 2],
     // Relative creation order: 0 = vacant, 1 = older, 2 = newer.
     // Bounded ranks avoid counter overflow during arbitrarily long rounds.
     chain_age: [u8; 2],
@@ -70870,15 +71383,60 @@ impl ComboScore {
         }
         self.enabled = true;
         self.targets.insert(id, (kind.into(), points, wild));
+        if self.boost_rows.is_some() {
+            self.boosted_targets
+                .retain(|&target| target != id && self.targets.contains_key(&target));
+            if self.cat_wild_remaining > 0. {
+                self.boosted_targets.push(id);
+            }
+        }
         true
+    }
+    /// Artwork and payout must agree even if the drink begins or ends mid-flight.
+    pub fn target_boosted(&self, id: u32) -> bool {
+        if self.boost_rows.is_some() {
+            self.boosted_targets.contains(&id) && self.targets.contains_key(&id)
+        } else {
+            self.cat_wild_remaining > 0.
+        }
+    }
+    pub fn retain_targets(&mut self, mut live: impl FnMut(u32) -> bool) {
+        self.targets.retain(|&id, _| live(id));
+        self.boosted_targets
+            .retain(|id| self.targets.contains_key(id));
     }
     pub fn reset(&mut self) {
         *self = Self {
             enabled: self.enabled,
             chain_mode: self.chain_mode,
+            chain_limit: self.chain_limit,
+            boost_chain_bonus: self.boost_chain_bonus,
+            boost_rows: self.boost_rows.take(),
             targets: std::mem::take(&mut self.targets),
             ..Self::default()
         };
+    }
+    /// Optional per-row auto-bank. Unconfigured games keep open-ended chains.
+    pub fn set_chain_limit(&mut self, limit: u32) {
+        self.chain_limit = (limit > 0).then_some(limit);
+    }
+    /// Opt in to line bonuses in addition to the drink's guaranteed payout.
+    pub fn set_boost_chain_bonus(&mut self, enabled: bool) {
+        self.boost_chain_bonus = enabled;
+    }
+    /// Use fixed symbols and prices for both rows on each boosted cut.
+    /// Existing rows keep their progress and adopt these symbols on the cut.
+    pub fn set_boost_rows(&mut self, rows: [(&str, u32); 2]) {
+        self.boost_rows = Some(rows.map(|(kind, points)| (kind.into(), points)));
+        self.set_boost_chain_bonus(true);
+    }
+    /// Highest row count reached by this hit, including rows banked immediately.
+    pub fn last_hit_tier(&self) -> u32 {
+        self.last_hit_tier
+    }
+    /// Actual score credited per row before a full row is cleared.
+    pub fn last_hit_gains(&self) -> [u64; 2] {
+        self.last_hit_gains
     }
     pub fn set_chain_mode(&mut self, enabled: bool) {
         if self.chain_mode == enabled {
@@ -70890,15 +71448,30 @@ impl ComboScore {
     /// Consume an original target once. A third ordinary kind replaces the
     /// oldest chain; its previously earned reward remains in the score.
     pub fn hit_chain(&mut self, id: u32) -> Option<bool> {
+        self.last_hit_tier = 0;
+        self.last_hit_gains = [0; 2];
+        let boosted = self.target_boosted(id);
         let (kind, points, wild) = self.targets.remove(&id)?;
         self.last_lost_bonus = 0;
-        if self.cat_wild_remaining > 0.0 {
+        if boosted {
+            self.boosted_targets.retain(|&target| target != id);
             // credit_chain always adds its guaranteed ten. Store the remainder
             // on each stock, including the boosted part of that guaranteed hit.
-            let per_stock = (CHAIN_HIT_POINTS + u64::from(points)) * self.xp_multiplier();
-            let bonus = Some(per_stock - CHAIN_HIT_POINTS);
-            self.credit_chain(0, kind.clone(), points, true, bonus);
-            self.credit_chain(1, kind, points, true, bonus);
+            let multiplier = CAT_BOOST_MULTIPLIER;
+            for index in 0..self.chains.len() {
+                let (kind, points, wild) = self.boost_rows.as_ref().map_or_else(
+                    || (kind.clone(), points, true),
+                    |rows| (rows[index].0.clone(), rows[index].1, false),
+                );
+                let per_stock = (CHAIN_HIT_POINTS + u64::from(points)) * multiplier;
+                self.credit_chain(
+                    index,
+                    kind,
+                    points,
+                    wild,
+                    Some(per_stock - CHAIN_HIT_POINTS),
+                );
+            }
             return Some(true);
         }
         let slot = if wild {
@@ -70934,9 +71507,11 @@ impl ComboScore {
         wild: bool,
         fixed_bonus: Option<u64>,
     ) {
+        let before = self.score;
         self.score = self.score.saturating_add(CHAIN_HIT_POINTS);
+        let relabel = !wild && (self.chain_wild[index] || fixed_bonus.is_some());
         if !wild
-            && !self.chain_wild[index]
+            && !relabel
             && self.chains[index]
                 .as_ref()
                 .is_some_and(|chain| chain.kind != kind)
@@ -70952,7 +71527,7 @@ impl ComboScore {
             .map_or(0, FruitChain::nominal_value);
         let old_count = self.chains[index].as_ref().map_or(0, |chain| chain.count);
         if let Some(chain) = self.chains[index].as_mut() {
-            if !wild && self.chain_wild[index] {
+            if relabel {
                 chain.kind = kind;
                 chain.points = points;
                 self.chain_wild[index] = false;
@@ -70964,7 +71539,11 @@ impl ComboScore {
             self.chain_age[index] = 2;
             self.chains[index] = Some(FruitChain {
                 earned_bonus: None,
-                kind: if wild { "ZOLIK".into() } else { kind },
+                kind: if wild && self.boost_rows.is_none() {
+                    "ZOLIK".into()
+                } else {
+                    kind
+                },
                 count: 1,
                 points,
             });
@@ -70975,17 +71554,32 @@ impl ComboScore {
             .expect("chain was inserted or grown");
         let new_value = chain.nominal_value();
         let new_count = chain.count;
-        // Cat credits are fixed by the hit target, independent of each row's
-        // kind/count. Later normal growth cannot reprice those earned credits.
-        let bonus = fixed_bonus.unwrap_or_else(|| new_value.saturating_sub(old_value));
+        self.last_hit_tier = self.last_hit_tier.max(new_count);
+        // Price only this new step. A wild row can later adopt a different
+        // fruit, which must not change the price of earlier boosted hits.
+        let bonus = match fixed_bonus {
+            Some(base) if self.boost_chain_bonus => {
+                let step = u64::from(new_count.saturating_sub(2))
+                    .saturating_mul(u64::from(points))
+                    .saturating_mul(CAT_BOOST_MULTIPLIER);
+                base.saturating_add(step)
+            }
+            Some(base) => base,
+            None => new_value.saturating_sub(old_value),
+        };
         self.chains[index].as_mut().unwrap().earned_bonus =
             Some(earned_bonus.saturating_add(bonus));
         self.score = self.score.saturating_add(bonus);
+        self.last_hit_gains[index] = self.score - before;
         let new_triples = new_count / 3;
         self.triples = self
             .triples
             .saturating_add(new_triples.saturating_sub(old_count / 3));
-        self.last_chain_index = Some(index);
+        // Preserve the payout for cut feedback even after clearing this slot.
+        self.last_chain_total = self.chain_total_points(index);
+        if self.chain_limit.is_some_and(|limit| new_count >= limit) {
+            self.bank_chain(index);
+        }
     }
     pub fn chain_bonus_points(&self, index: usize) -> u64 {
         self.chains
@@ -71004,8 +71598,7 @@ impl ComboScore {
             })
     }
     pub fn last_chain_total_points(&self) -> u64 {
-        self.last_chain_index
-            .map_or(0, |index| self.chain_total_points(index))
+        self.last_chain_total
     }
     pub fn bank_chain(&mut self, index: usize) -> Option<u64> {
         self.chains.get(index)?.as_ref()?;
@@ -71417,6 +72010,225 @@ mod tests {
         long.bank_all();
         beginner.bank_all();
         assert_eq!((long.score, safe.score, beginner.score), (160, 80, 60));
+    }
+    #[test]
+    fn five_symbol_rollover_preserves_every_hit_and_the_other_chain() {
+        let mut score = ComboScore::default();
+        score.set_chain_limit(5);
+        score.reset();
+        chain_hit(&mut score, 0, "B", 20, false);
+        for id in 1..=7 {
+            chain_hit(&mut score, id, "A", 10, false);
+            if id == 5 {
+                assert!(score.chains[1].is_none());
+                assert_eq!(score.last_chain_total_points(), 110);
+            }
+        }
+        assert_eq!(score.chains[0].as_ref().unwrap().count, 1);
+        assert_eq!(score.chains[1].as_ref().unwrap().count, 2);
+        assert_eq!(score.score, 140);
+        assert_eq!(score.bank_all(), 0);
+    }
+    #[test]
+    fn boosted_line_steps_are_paid_once_per_row_and_restart_at_five() {
+        let mut score = ComboScore::default();
+        score.set_chain_limit(5);
+        score.set_boost_chain_bonus(true);
+        score.reset();
+        score.activate_cat_wild();
+        for (i, (kind, tier, gain)) in [
+            ("A", 1, 120),
+            ("B", 2, 120),
+            ("C", 3, 200),
+            ("D", 4, 280),
+            ("W", 5, 360),
+            ("F", 1, 120),
+            ("G", 2, 120),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let before = score.score;
+            chain_hit(&mut score, i as u32, kind, 20, kind == "W");
+            assert_eq!(score.score - before, gain);
+            assert_eq!(score.last_hit_tier(), tier);
+            assert_eq!(score.last_hit_gains(), [gain / 2; 2]);
+            for row in &score.chains {
+                assert_eq!(row.as_ref().map_or(0, |c| c.count), tier % 5);
+            }
+            assert_eq!(score.hit_chain(i as u32), None);
+            assert_eq!(score.score - before, gain);
+        }
+    }
+
+    #[test]
+    fn boosted_hit_banks_only_full_row_and_never_reprices_old_hits() {
+        let mut score = ComboScore::default();
+        score.set_chain_limit(5);
+        score.set_boost_chain_bonus(true);
+        for id in 0..4 {
+            chain_hit(&mut score, id, "A", 10, false);
+        }
+        chain_hit(&mut score, 4, "B", 40, false);
+        let before = score.score;
+        score.activate_cat_wild();
+        chain_hit(&mut score, 5, "C", 20, false);
+        assert_eq!(score.score - before, 180 + 60);
+        assert_eq!(score.last_hit_gains(), [180, 60]);
+        assert!(score.chains[0].is_none());
+        assert_eq!(score.chain_total_points(1), 70);
+        score.advance_cat_wild(20.);
+        let at_expiry = score.score;
+        chain_hit(&mut score, 6, "B", 40, false);
+        assert_eq!(score.score - at_expiry, 50);
+        assert_eq!(score.chain_total_points(1), 120);
+    }
+
+    #[test]
+    fn boost_follows_launch_across_both_time_boundaries() {
+        let mut score = ComboScore::default();
+        score.set_boost_rows([("MELOUN", 120), ("HROZNY", 100)]);
+        assert!(score.register(1, "TRESEN", 10, false));
+        score.activate_cat_wild();
+        assert!(score.register(2, "TRESEN", 10, false));
+        assert!(score.register(3, "TRESEN", 10, false));
+        assert!(!score.target_boosted(1));
+        assert_eq!(score.hit_chain(1), Some(true));
+        assert_eq!(score.last_hit_gains(), [10, 0]);
+        assert_eq!(score.hit_chain(2), Some(true));
+        assert_eq!(score.last_hit_gains(), [260, 220]);
+        score.advance_cat_wild(CAT_BOOST_SECONDS);
+        assert!(score.target_boosted(3));
+        assert_eq!(score.hit_chain(3), Some(true));
+        assert_eq!(score.last_hit_gains(), [500, 220]);
+        assert!(!score.target_boosted(3));
+        assert!(score.register(4, "HROZNY", 100, false));
+        assert_eq!(score.hit_chain(4), Some(true));
+        assert_eq!(score.last_hit_gains(), [0, 110]);
+        score.activate_cat_wild();
+        assert!(score.register(5, "TRESEN", 10, false));
+        score.retain_targets(|_| false);
+        assert!(score.boosted_targets.is_empty());
+    }
+
+    #[test]
+    fn configured_boost_rows_price_every_cut_and_roll_over_at_five() {
+        let mut score = ComboScore::default();
+        score.set_chain_limit(5);
+        score.set_boost_rows([("MELOUN", 120), ("HROZNY", 100)]);
+        score.reset();
+        score.activate_cat_wild();
+
+        for (id, (kind, tier, gains)) in [
+            ("JABLKO", 1, [260, 220]),
+            ("SVESTKA", 2, [260, 220]),
+            ("JABLKO", 3, [500, 420]),
+            ("SVESTKA", 4, [740, 620]),
+            ("ZOLIK", 5, [980, 820]),
+            ("JABLKO", 1, [260, 220]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let before = score.score;
+            chain_hit(&mut score, id as u32, kind, 50, kind == "ZOLIK");
+            assert_eq!(score.last_hit_gains(), gains);
+            assert_eq!(score.last_hit_tier(), tier);
+            assert_eq!(score.score - before, gains[0] + gains[1]);
+            if tier == 5 {
+                assert!(score.chains.iter().all(Option::is_none));
+            } else {
+                for (row, (kind, points)) in
+                    score.chains.iter().zip([("MELOUN", 120), ("HROZNY", 100)])
+                {
+                    let row = row.as_ref().unwrap();
+                    assert_eq!(
+                        (row.kind.as_str(), row.count, row.points),
+                        (kind, tier, points)
+                    );
+                }
+            }
+            assert_eq!(score.hit_chain(id as u32), None);
+            assert_eq!(score.score - before, gains[0] + gains[1]);
+        }
+    }
+
+    #[test]
+    fn configured_natural_wild_shows_its_fruit_and_still_adopts_an_ordinary_kind() {
+        let mut score = ComboScore::default();
+        score.set_boost_rows([("MELOUN", 120), ("HROZNY", 100)]);
+        chain_hit(&mut score, 1, "MELOUN", 120, true);
+        let row = score.chains[0].as_ref().unwrap();
+        assert_eq!(
+            (row.kind.as_str(), row.count, row.points),
+            ("MELOUN", 1, 120)
+        );
+        assert_eq!(score.score, 10);
+
+        chain_hit(&mut score, 2, "HRUSKA", 60, false);
+        let row = score.chains[0].as_ref().unwrap();
+        assert_eq!(
+            (row.kind.as_str(), row.count, row.points),
+            ("HRUSKA", 2, 60)
+        );
+        assert!(!score.chain_wild[0]);
+        assert!(score.chains[1].is_none());
+        assert_eq!(score.score, 20);
+    }
+
+    #[test]
+    fn configured_boost_rows_preserve_old_progress_and_use_real_kinds_after_expiry() {
+        let mut score = ComboScore::default();
+        score.set_chain_limit(5);
+        score.set_boost_rows([("MELOUN", 120), ("HROZNY", 100)]);
+        for id in 0..3 {
+            chain_hit(&mut score, id, "JABLKO", 50, false);
+        }
+        chain_hit(&mut score, 3, "SVESTKA", 30, false);
+        assert_eq!(
+            [score.chain_total_points(0), score.chain_total_points(1)],
+            [80, 10]
+        );
+
+        score.activate_cat_wild();
+        assert_eq!(score.chains[0].as_ref().unwrap().kind, "JABLKO");
+        assert_eq!(score.chains[1].as_ref().unwrap().kind, "SVESTKA");
+        chain_hit(&mut score, 4, "ZOLIK", 1, true);
+        assert_eq!(score.last_hit_gains(), [740, 220]);
+        assert_eq!(
+            [score.chain_total_points(0), score.chain_total_points(1)],
+            [820, 230]
+        );
+
+        score.advance_cat_wild(CAT_BOOST_SECONDS);
+        chain_hit(&mut score, 5, "MELOUN", 120, false);
+        assert_eq!(score.last_hit_gains(), [370, 0]);
+        assert!(score.chains[0].is_none());
+        assert_eq!(score.last_chain_total_points(), 1190);
+        assert_eq!(score.chain_total_points(1), 230);
+        chain_hit(&mut score, 6, "HROZNY", 100, false);
+        assert_eq!(score.last_hit_gains(), [0, 110]);
+        assert_eq!(score.chain_total_points(1), 340);
+        assert_eq!(score.score, 1530);
+    }
+
+    #[test]
+    fn fifth_wild_and_boost_close_without_duplicate_rewards() {
+        let mut score = ComboScore::default();
+        score.set_chain_limit(5);
+        for id in 0..4 {
+            chain_hit(&mut score, id, "A", 10, false);
+        }
+        chain_hit(&mut score, 4, "WILD", 120, true);
+        assert_eq!(score.score, 110);
+        assert!(score.chains.iter().all(Option::is_none));
+        score.activate_cat_wild();
+        for id in 5..12 {
+            chain_hit(&mut score, id, "B", 20, false);
+        }
+        assert_eq!(score.score, 110 + 7 * 2 * 60);
+        assert!(score.chains.iter().all(|c| c.as_ref().unwrap().count == 2));
+        assert_eq!(score.hit_chain(11), None);
     }
     #[test]
     fn combo_triples_require_consecutive_original_targets() {

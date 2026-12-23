@@ -1,3 +1,4 @@
+import {openNeonScores} from './neon-scores.mjs';
 import {followCalibration} from './calibration-feed.mjs';
 import http from 'node:http';
 import { readFile, realpath, stat } from 'node:fs/promises';
@@ -13,11 +14,12 @@ import {controllerTargetCount,MAX_CONTROLLER_TARGET_COUNT} from './calibration-c
 import {createStationProfiles, readStationPoseBody, STATION_FEEDS} from './station-profile-store.mjs';
 const loopback = host => ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(host);
 const mime = { '.html':'text/html', '.js':'text/javascript', '.mjs':'text/javascript', '.json':'application/json', '.wasm':'application/wasm', '.css':'text/css', '.svg':'image/svg+xml', '.png':'image/png', '.jpg':'image/jpeg' };
-export async function createObserverServer({ root, host = '127.0.0.1', port = 8791, recordingLimit = RECORDING_LIMIT,nativePoses=false,nativeSnapshot=null,calibration=null,stationRoot } = {}) {
+export async function createObserverServer({ root, host = '127.0.0.1', port = 8791, recordingLimit = RECORDING_LIMIT,nativePoses=false,nativeSnapshot=null,calibration=null,stationRoot,scoreFile } = {}) {
   if (!Number.isSafeInteger(recordingLimit) || recordingLimit < 4 || recordingLimit > RECORDING_LIMIT) throw new Error('Invalid recording limit');
   if (!loopback(host)) throw new Error('Observer server must bind loopback');
   const base = await realpath(root ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..'));
   const station = createStationProfiles(stationRoot ?? path.join(base,'output/camera-debug/station'), () => calibration?.read() ?? null);
+  const scores = nativePoses && scoreFile ? await openNeonScores(scoreFile) : null;
   let cache = new WireCache(), publisher = null, session = null, latest = null;
   let tape = [], tapeBytes = 4, recordingFull = false;
   const viewers = new Map();
@@ -64,7 +66,11 @@ export async function createObserverServer({ root, host = '127.0.0.1', port = 87
       pumpPose(ws,peer);
     }
   }});
-  if(nativeBridge)nativeScene=await createNativeSceneBridge({port:nativePoses.scenePort??nativeBridge.port+1,token:nativeBridge.token,initialSnapshot:nativeSnapshot,onFrame:()=>{for(const [ws,peer] of poseViewers)pumpPose(ws,peer);}});
+  if(nativeBridge)nativeScene=await createNativeSceneBridge({port:nativePoses.scenePort??nativeBridge.port+1,token:nativeBridge.token,initialSnapshot:nativeSnapshot,
+    onFrame:frame=>{
+      scores?.observe(frame);
+      for(const [ws,peer] of poseViewers)pumpPose(ws,peer);
+    }});
   const controllerFrames=createControllerFramePairer({calibration,nativeBridge,videoUrl:'ws://127.0.0.1:19004',cameraDebugRoot:path.resolve(base,'../../camera-debug/moto-seg')});
   const initialCapture=calibration?.read?.();
   if(controllerTargetCount(initialCapture)!==null&&initialCapture.controllerSamples.length===0)controllerFrames.arm();
@@ -195,11 +201,11 @@ export async function createObserverServer({ root, host = '127.0.0.1', port = 87
   });
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, host, resolve); });
   const address = server.address(), url = `http://${host.includes(':') ? `[${host}]` : host}:${address.port}`;
-  return { server, url,nativeBridge, close:async () => { controllerFrames.close();calibration?.close();for (const ws of wss.clients) ws.terminate(); await new Promise(resolve => wss.close(resolve));if(nativeScene)await nativeScene.close();if(nativeBridge)await nativeBridge.close(); await new Promise((resolve,reject) => server.close(error => error ? reject(error) : resolve())); } };
+  return { server, url,nativeBridge, close:async () => { controllerFrames.close();calibration?.close();for (const ws of wss.clients) ws.terminate(); await new Promise(resolve => wss.close(resolve));if(nativeScene)await nativeScene.close();await scores?.flush();if(nativeBridge)await nativeBridge.close(); await new Promise((resolve,reject) => server.close(error => error ? reject(error) : resolve())); } };
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const nativeSnapshot=process.env.OBSERVER_SNAPSHOT?decodePacket(new Uint8Array(await readFile(process.env.OBSERVER_SNAPSHOT))):null;
-  const observer = await createObserverServer({root:process.argv[2],nativeSnapshot,stationRoot:process.env.OBSERVER_STATION_ROOT,calibration:process.env.OBSERVER_CALIBRATION_ADB?followCalibration({adb:process.env.OBSERVER_CALIBRATION_ADB,port:process.env.ANDROID_ADB_SERVER_PORT,serial:process.env.ANDROID_SERIAL}):null, port:Number(process.env.PORT ?? 8791),nativePoses:{port:Number(process.env.OBSERVER_UDP_PORT??8792),token:process.env.OBSERVER_TOKEN}});
+  const observer = await createObserverServer({root:process.argv[2],nativeSnapshot,scoreFile:process.env.OBSERVER_SCORE_FILE,stationRoot:process.env.OBSERVER_STATION_ROOT,calibration:process.env.OBSERVER_CALIBRATION_ADB?followCalibration({adb:process.env.OBSERVER_CALIBRATION_ADB,port:process.env.ANDROID_ADB_SERVER_PORT,serial:process.env.ANDROID_SERIAL}):null, port:Number(process.env.PORT ?? 8791),nativePoses:{port:Number(process.env.OBSERVER_UDP_PORT??8792),token:process.env.OBSERVER_TOKEN}});
   console.log(`Scene observer: ${observer.url}`);
   for (const signal of ['SIGINT','SIGTERM']) process.once(signal, async () => { await observer.close(); process.exit(0); });
 }

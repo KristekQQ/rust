@@ -99,7 +99,6 @@ impl PreparedGlowMesh {
         (!prepared.vertices.is_empty()).then_some(prepared)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn from_segments(segments: &[[[f32; 3]; 3]]) -> Option<Self> {
         let mut prepared = Self {
             vertices: Vec::new(),

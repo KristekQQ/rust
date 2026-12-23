@@ -598,6 +598,8 @@ async function initializeEngine(canvas, backend, initialization) {
             }
             wasm.enqueue_scene_publication(bytes, sampledAtMs, Uint32Array.from(localObjects, object => object.id));
         },
+        /** Pin contact blades to the source-clock exposure of a spectator frame. @param {number|null} sourceMs @param {boolean} keepHistory */
+        setBladeExposure(sourceMs,keepHistory=false) { wasm.set_blade_exposure?.(sourceMs ?? undefined,keepHistory); },
         scenePlaybackState() { return JSON.parse(wasm.scene_playback_state()); },
         setScenePrediction({horizonMs=0}={}) { wasm.set_scene_prediction(horizonMs); },
         setScenePredictionSampleTime(sampledAtMs) { wasm.set_scene_prediction_sample_time(sampledAtMs); },

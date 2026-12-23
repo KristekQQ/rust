@@ -151,14 +151,8 @@ impl TrackedController {
         scene.release_fragment_blade(id, sample.endpoints, !pressed);
         let previous_centers =
             std::mem::replace(&mut self.target_centers, Self::contact_centers(scene));
-        let target_positions = std::mem::replace(
-            &mut self.target_positions,
-            scene
-                .triangle_meshes()
-                .iter()
-                .map(|(&id, _)| (id, scene.objects()[&id].transform.position))
-                .collect(),
-        );
+        let target_positions =
+            std::mem::replace(&mut self.target_positions, Self::cut_positions(scene));
         let previous = self.previous.replace(sample);
         if !self.cutting || !pressed || previous.is_none() {
             self.grip_speed = GripSpeed::default();
@@ -237,11 +231,7 @@ impl TrackedController {
                 }
             }
         }
-        self.target_positions = scene
-            .triangle_meshes()
-            .iter()
-            .map(|(&id, _)| (id, scene.objects()[&id].transform.position))
-            .collect();
+        self.target_positions = Self::cut_positions(scene);
         // Do not smooth target teleports into apparently continuous motion.
         self.ribbons.retain(|id, _| {
             scene
@@ -388,10 +378,17 @@ impl TrackedController {
         Ok(report)
     }
 
+    // Decorative instances (including parked particles) never generate blade contacts.
+    fn cut_positions(scene: &SceneManager) -> BTreeMap<u32, Vec3> {
+        scene
+            .contact_meshes()
+            .map(|(&id, _)| (id, scene.objects()[&id].transform.position))
+            .collect()
+    }
+
     fn contact_centers(scene: &SceneManager) -> BTreeMap<u32, Vec3> {
         scene
-            .triangle_meshes()
-            .iter()
+            .contact_meshes()
             .map(|(&id, mesh)| {
                 let center = mesh.mesh.contact_center();
                 (
@@ -550,6 +547,11 @@ fn append_report(report: &mut CutReport, next: CutReport) {
     report.sprite_hits.extend(next.sprite_hits);
     report.removed.extend(next.removed);
     report.pieces.extend(next.pieces);
+    if report.piece_directions.is_empty() {
+        report.piece_directions = next.piece_directions;
+    } else {
+        report.piece_directions.extend(next.piece_directions);
+    }
     report.object_candidates += next.object_candidates;
     report.bvh_nodes += next.bvh_nodes;
     report.triangle_tests += next.triangle_tests;
@@ -597,6 +599,7 @@ mod tests {
         });
         next.removed.push(21);
         next.pieces.extend([22, 23]);
+        next.piece_directions.extend([Vec3::X, -Vec3::X]);
         append_report(&mut report, next);
         assert_eq!(
             report
@@ -612,6 +615,14 @@ mod tests {
         );
         assert_eq!(report.removed, vec![21]);
         assert_eq!(report.pieces, vec![22, 23]);
+        let mut tail = CutReport::default();
+        tail.pieces.extend([32, 33]);
+        tail.piece_directions.extend([Vec3::Y, -Vec3::Y]);
+        append_report(&mut report, tail);
+        assert_eq!(
+            report.piece_directions,
+            [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y]
+        );
     }
     fn setup() -> (SceneManager, TrackedController, u32, u32) {
         let mut scene = SceneManager::default();
@@ -647,6 +658,19 @@ mod tests {
         controller.bind(&mut scene, Some(sword), true).unwrap();
         (scene, controller, target, sword)
     }
+    #[test]
+    fn contact_history_keeps_physical_fragments_but_excludes_decorations() {
+        let (mut scene, _, id, _) = setup();
+        assert!(TrackedController::cut_positions(&scene).contains_key(&id));
+        assert!(TrackedController::contact_centers(&scene).contains_key(&id));
+        scene.set_cuttable(id, false, Vec3::X).unwrap();
+        assert!(TrackedController::cut_positions(&scene).contains_key(&id));
+        assert!(TrackedController::contact_centers(&scene).contains_key(&id));
+        scene.set_projectile(id, Vec3::ZERO, 0., 0.);
+        assert!(!TrackedController::cut_positions(&scene).contains_key(&id));
+        assert!(!TrackedController::contact_centers(&scene).contains_key(&id));
+    }
+
     fn physical_setup() -> (SceneManager, TrackedController, u32, u32) {
         let (mut scene, controller, target, sword) = setup();
         scene.set_object_position(target, Vec3::new(0., 1., -0.5));
@@ -719,6 +743,8 @@ mod tests {
             .update_timed(&mut scene, Some(edge_pose(0.8)), true, 1. / 30.)
             .unwrap();
         assert_eq!(cut.removed, vec![first]);
+        assert!(cut.split_direction(&scene, first).is_some());
+        assert!(cut.split_direction(&scene, second).is_none());
         assert_eq!(scene.blade_cut_state(second).1, Some(sword));
         let cut = controller
             .update(&mut scene, Some(edge_pose(1.1)), true)

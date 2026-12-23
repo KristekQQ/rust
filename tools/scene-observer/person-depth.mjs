@@ -93,6 +93,8 @@ export class PersonFrameSource{
                 if(!response.ok)throw Error('Person frame unavailable');
                 sequence=Number(response.headers.get('X-Frame-Sequence'));
                 const startedAt=performance.now(),captureAt=Number(response.headers.get('X-Capture-Time-Ms'))||null;
+                const bound=response.headers.get('X-Clock-Bound-Ms');
+                const clockBoundMs=bound===null?undefined:/^\d+$/.test(bound)?Number(bound):null;
                 const blob=await response.blob();
                 const packed=blob.type==='application/x-neon-matte';
                 const size=packed?new DataView(await blob.slice(0,4).arrayBuffer()).getUint32(0):0;
@@ -118,7 +120,7 @@ export class PersonFrameSource{
                     }
                     // Negative readback coordinates add transparent pixels around the matte.
                     const data=this.context.getImageData(...area).data;
-                    this.onFrame(area[2],area[3],data,{transport:'http',captureAt,coverage:matteCoverage(data,width,height,area),processingMs:performance.now()-startedAt});
+                    this.onFrame(area[2],area[3],data,{transport:'http',captureAt,clockBoundMs,coverage:matteCoverage(data,width,height,area),processingMs:performance.now()-startedAt});
                 }finally{bitmap.close();}
             }catch{
                 if(!signal.aborted)await new Promise(resolve=>setTimeout(resolve,1000));

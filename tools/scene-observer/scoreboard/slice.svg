@@ -1,0 +1,39 @@
+<svg viewBox="0 0 550 290" width="550" height="290" xmlns="http://www.w3.org/2000/svg">
+<defs>
+ <linearGradient id="pulp" x2="0.35" y2="1"><stop stop-color="#ff85a0"/><stop offset=".35" stop-color="#ff326e"/><stop offset="1" stop-color="#b41563"/></linearGradient>
+ <linearGradient id="skin" x2=".4" y2="1"><stop stop-color="#47ffe0"/><stop offset=".55" stop-color="#14b0ab"/><stop offset="1" stop-color="#075571"/></linearGradient>
+ <linearGradient id="cut"><stop stop-color="#fa43c8" stop-opacity="0"/><stop offset=".35" stop-color="#ff8bcc"/><stop offset=".55" stop-color="white"/><stop offset="1" stop-color="#ff5cbb" stop-opacity="0"/></linearGradient>
+ <radialGradient id="halo"><stop stop-color="#eb257b" stop-opacity=".42"/><stop offset="1" stop-color="#ac228c" stop-opacity="0"/></radialGradient>
+ <filter id="blur" x="-60%" y="-70%" width="220%" height="240%"><feGaussianBlur stdDeviation="7"/></filter>
+ <path id="seed" d="M0 -7Q-9 5-1 7Q8 8 0-7" fill="#341437" stroke="#ff9abb" stroke-width="1"/>
+ <path id="spark" d="M0-12 2-2 12 0 2 2 0 12-2 2-12 0-2-2Z"/>
+ <g id="melon">
+  <path d="M-104 0Q-96 84-26 99Q62 122 107 49L126 11 104 0Z" fill="url(#skin)" stroke="#47fae7" stroke-width="2"/>
+  <path d="M-60 77L-40 95M-22 88 1 103M16 87 40 101M52 72 76 86M76 53 99 68M95 26 116 38" stroke="#0d566d" stroke-width="10" opacity=".8"/>
+  <path d="M-104 0A104 92 0 0 0 104 0Z" fill="#79ffdc" stroke="#96fffd" stroke-width="2"/>
+  <path d="M-94 0A94 82 0 0 0 94 0Z" fill="url(#pulp)" stroke="#ffa4b6" stroke-width="3"/>
+  <path d="M-88 1Q-61 36 7 11L-3 72 23 43 29 69 44 14 69 39 85 1Z" opacity=".15" fill="#ffb5a7"/>
+  <path d="M-104 0H104" stroke="#ffe8ee" stroke-width="3"/>
+  <use href="#seed" transform="translate(-65 23) rotate(63)"/><use href="#seed" transform="translate(-38 47) rotate(36)"/>
+  <use href="#seed" transform="translate(-5 56)"/><use href="#seed" transform="translate(30 49) rotate(-35)"/>
+  <use href="#seed" transform="translate(60 28) rotate(-60)"/><use href="#seed" transform="translate(-19 20) rotate(45) scale(.8)"/>
+  <use href="#seed" transform="translate(17 19) rotate(-45) scale(.8)"/>
+ </g>
+</defs>
+<ellipse cx="311" cy="142" rx="229" ry="181" fill="url(#halo)"/>
+<g fill="none" stroke="#ac7dff" opacity=".28" transform="rotate(-21 300 145)">
+ <ellipse cx="302" cy="145" rx="221" ry="85"/><ellipse cx="302" cy="145" rx="243" ry="100" stroke-dasharray="3 9"/>
+ <circle cx="301" cy="147" r="127" stroke-dasharray="48 12 3 10"/>
+</g>
+<g transform="translate(307 144) rotate(-23)">
+ <use href="#melon" transform="translate(-23 -24) rotate(185) scale(.93 .89)"/>
+ <use href="#melon" transform="translate(18 21) rotate(4)"/>
+ <path d="M-291 6 260-5" stroke="#ff007c" stroke-width="16" filter="url(#blur)"/>
+ <path d="M-302 8 247-6-112 6Z" fill="url(#cut)"/>
+ <path d="M-290 6 242-6" stroke="url(#cut)" stroke-width="2"/>
+ <g fill="#ff4f8d"><path d="M-145-12-123-22-128-7Z M138 20 163 36 143 37Z M106-27 116-44 122-32Z"/>
+ <circle cx="-173" cy="-35" r="4"/><circle cx="-155" cy="28" r="3"/><circle cx="169" cy="12" r="3"/><circle cx="150" cy="-18" r="6"/></g>
+</g>
+<g fill="#73ffdf"><use href="#spark" x="143" y="115"/><use href="#spark" x="442" y="180"/><path d="M147 226 153 212 162 226ZM439 32l17-10-9 16Z"/></g>
+<g fill="#fff4e3"><use href="#spark" x="399" y="103"/><use href="#spark" transform="translate(196 189) scale(1.5)"/><circle cx="224" cy="46" r="2"/><circle cx="475" cy="123" r="2.5"/><circle cx="172" cy="87" r="2"/><circle cx="113" cy="165" r="1.5"/><circle cx="393" cy="246" r="2"/></g>
+</svg>

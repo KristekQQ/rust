@@ -240,7 +240,7 @@ fn replay(
     }
     Ok(())
 }
-fn mesh(g: &Value) -> Result<CutMesh, String> {
+pub(crate) fn mesh(g: &Value) -> Result<CutMesh, String> {
     let positions: Vec<f32> = decode(&g["positions"])?;
     let indices: Vec<u32> = decode(&g["indices"])?;
     if !positions.len().is_multiple_of(3) {
@@ -406,7 +406,7 @@ mod tests {
                 .len(),
             10
         );
-        assert_eq!(content.indicator_bindings.len(), 60);
+        assert_eq!(content.indicator_bindings.len(), 9 * 3 * 2);
         assert!(scene.object_exists(content.refs["sword"].as_u64().unwrap() as u32));
     }
 

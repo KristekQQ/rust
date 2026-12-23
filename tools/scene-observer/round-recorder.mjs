@@ -1,13 +1,39 @@
 import {AudioMixer} from '../../js/audio.js';
+// Sample the uploaded alpha directly, including its 16:9 transparent padding.
+// A passer-by at the edge should not arm a round for an empty play space.
+export function playerMatteAt(rgba,width,height,torso) {
+  if(!torso||!torso.every(Number.isFinite))return false;
+  const [u,v]=torso;
+  let hits=0;
+  for(let j=-2;j<=2;j++)for(let i=-4;i<=4;i++){
+    const x=Math.floor(u*width+i*.02*height),y=Math.floor((v+j*.024)*height);
+    if(x>=0&&x<width&&y>=0&&y<height&&rgba[(y*width+x)*4+3]>64)hits++;
+  }
+  return hits>=5;
+}
+
+// Only the rendered person layer is included in canvas.captureStream.
+// The DOM camera preview, or a fresh but empty matte, is not a mixed frame.
+export function mixedRoundIssue({live,floor,pose,cameraId,opacity,frameAge,coverage,playerAge,synchronized}) {
+  if(!live)return 'Čekám na živou arénu';
+  if(!floor?.session||floor.state!=='complete'||floor.alignmentRequired)return 'Čekám na zarovnání Questu';
+  if(!pose||pose.session!==floor.session)return 'Zkontroluj kalibraci iPhonu';
+  if(!cameraId||cameraId!==pose.cameraId||!(frameAge>=0&&frameAge<1000))return 'Čekám na iPhone';
+  if(!(opacity>0))return 'Zapni vrstvu Osoba';
+  if(!Number.isFinite(coverage)||coverage<.01||!(playerAge>=0&&playerAge<500))return 'Čekám na hráče v záběru';
+  if(!synchronized)return 'Čekám na společný čas obrazu a scény';
+  return '';
+}
+
 export function installRoundRecorder(canvas,controls,{allowStandby=false}={}) {
   const button=document.createElement('button');
   button.className='button';button.textContent='Nahrát příští kolo';
   controls.append(button);
   let mode='off',mixer,stream,rec,prev,timer,tail,compositeReady=false,incomplete=false;
   button.disabled=!allowStandby;
-  let pendingStart=false;
+  let pendingStart=false,waiting='Čekám na spojení';
   function showArmed(){
-    const text=compositeReady?'● Čekám na Start · zrušit':'● Čekám na spojení · zrušit';
+    const text=compositeReady?'● Čekám na Start · zrušit':'● '+waiting+' · zrušit';
     if(button.textContent!==text)button.textContent=text;
     button.disabled=false;
   }
@@ -67,13 +93,18 @@ export function installRoundRecorder(canvas,controls,{allowStandby=false}={}) {
       await begin(true);
     }catch(e){reset('Chyba · '+e.message);}
   };
-  return (meta,ready)=>{
+  return (meta,ready,reason)=>{
+    waiting=reason||'Čekám na spojení';
     compositeReady=ready;
     if(mode==='off'){
       button.disabled=!allowStandby&&!ready;
       button.title=ready?'':allowStandby?'Připravit záznam před připojením brýlí a iPhonu':'Čekám na živou scénu a kalibrovaný výřez osoby z iPhonu';
     }
     if(mode==='armed'&&allowStandby)showArmed();
+    if(mode==='running'){
+      const label=ready?'● Nahrávám kolo':'⚠ '+waiting;
+      if(button.textContent!==label)button.textContent=label;
+    }
     if(!ready){
       if(mode==='armed'&&!allowStandby)reset('Výřez není dostupný · zkusit znovu');
       // Keep the user's recording, but don't claim uninterrupted mixed reality.
@@ -88,7 +119,7 @@ export function installRoundRecorder(canvas,controls,{allowStandby=false}={}) {
     }
     // A missed camera frame at the start edge can recover during countdown.
     if(mode==='armed'&&pendingStart){
-      if(!starting){reset('Start bez spojení · zkusit znovu');return;}
+      if(!starting){reset('Nenahráno · '+waiting);return;}
       if(compositeReady){
         pendingStart=false;
         begin(false).catch(e=>reset('Chyba · '+e.message));

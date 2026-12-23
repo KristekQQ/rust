@@ -1,5 +1,11 @@
 # Generic scene observer — native Quest to Rust/WASM
 
+## Neon Arena scores on the station
+
+Set `OBSERVER_SCORE_FILE="$HOME/Movies/Neon Arena/Skore.csv"` in the receiver environment before starting the native server. Use one receiver per file, outside the served tree. The first live finished state of each Neon round appends the station's local date, time, final points (including zero), an empty initials field and round ID to a semicolon-separated UTF-8 CSV. When Neon offers the Top 10 keyboard, a new confirmed entry (1–3 uppercase letters) fills that same row without changing its timestamp. Confirm with OK, or press A with nonempty initials to save and start another round (Neon 0.13.104+). The receiver must see the pending keyboard and confirmation. Unconfirmed or nonqualifying results stay blank. Older four-column logs are upgraded on open. Browser tabs, video and leaderboard entry are optional. A saved snapshot is never logged. If the receiver misses every finished frame before the next start it cannot recover that score. The current native protocol uses the publisher PID, connection counter and round audio epoch to recognize reconnects.
+
+Run `node tools/scene-observer/scoreboard/server.mjs` to open a separate read-only score service at `http://127.0.0.1:8897/` on the Mac. It reads `~/Movies/Neon Arena/Skore.csv` by default. Override with the receiver's `OBSERVER_SCORE_FILE` or change the listener with `SCOREBOARD_PORT`. The visible scoreboard checks every two seconds for changes, including confirmed initials. The green status refers to CSV access, independent of headset connectivity. Keep this listener on loopback.
+
 ## Mixed reality with an iPhone
 
 Start the [HTTPS phone service](iphone-camera/README.md) and a native Quest receiver from this checkout. The receiver needs the matching WASM package, connected game publisher and calibration feed described below. Keep its private HTTP API on loopback. Supply the actual receiver port and the Mac's current IPv4 address. For example, with the receiver on port 8891:
@@ -153,7 +159,9 @@ assets; skipping a render must not skip asset ingestion. ACK is no longer couple
 to GPU application, audio, or a background-throttled animation callback. This
 retains one message in flight per viewer rather than creating an unbounded queue.
 
-Generic scene reconnects reuse the GPU engine. Each new transport resets asset
+Generic scene reconnects reuse the GPU engine. For Neon, a new PID or a reset
+connection counter in a changed session invalidates GPU assets because an APK
+restart can assign old mesh IDs to new geometry. Each new transport resets asset
 knowledge and rebases consecutive wire sequence plus render/static/shadow counters.
 The first replacement snapshot disables interpolation so reused IDs cannot blend
 from the old source. Pose-only and replay mode transitions keep their separate

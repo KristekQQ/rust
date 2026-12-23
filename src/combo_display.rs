@@ -67,6 +67,7 @@ pub struct ComboDisplay {
     chain_pulse: [f32; 2],
     pub chain_mode: bool,
     chain_rows: [Option<Row>; 2],
+    chain_icon_override: Option<usize>,
     symbols: Vec<Symbol>,
     frame_asset: u32,
     origin: Vec3,
@@ -250,6 +251,7 @@ impl ComboDisplay {
             chain_pulse: [0.; 2],
             chain_mode,
             chain_rows: [None, None],
+            chain_icon_override: None,
             symbols,
             frame_asset,
             origin: vector("origin", [0., 1.5, -2.])?,
@@ -376,19 +378,63 @@ impl ComboDisplay {
             scene.set_opacity(id, 0., 8., 0., -1.);
         }
     }
+    /// Swap only the artwork during a temporary power-up. The row kind,
+    /// saved value and creation order still belong to the scoring system.
+    pub fn set_chain_icon_override(
+        &mut self,
+        scene: &mut Scene,
+        kind: Option<&str>,
+        chains: &[Option<crate::xr_round::FruitChain>; 2],
+    ) {
+        let next = kind.and_then(|k| self.symbols.iter().position(|s| s.kind == k));
+        if next == self.chain_icon_override {
+            return;
+        }
+        self.chain_icon_override = next;
+        for row in self.chain_rows.iter_mut().flatten() {
+            for id in row.icons.drain(..) {
+                scene.remove_object(id);
+            }
+        }
+        self.sync_chains(scene, chains);
+    }
+
     pub fn sync_chains(
         &mut self,
         scene: &mut Scene,
         chains: &[Option<crate::xr_round::FruitChain>; 2],
     ) {
+        self.sync_chains_with_gains(scene, chains, [0; 2]);
+    }
+    /// A single swing may bank a full row and start its successor.
+    pub fn sync_chains_with_gains(
+        &mut self,
+        scene: &mut Scene,
+        chains: &[Option<crate::xr_round::FruitChain>; 2],
+        gains: [u64; 2],
+    ) {
         let mut hit = false;
+        let boost_active = self.xp_status.unwrap_or(0) > 0;
         for (index, chain) in chains.iter().enumerate() {
             let kind = chain.as_ref().map_or("", |c| c.kind.as_str());
             let count = chain.as_ref().map_or(0, |c| c.count);
             if count > 0
-                && self.chain_rows[index]
-                    .as_ref()
-                    .is_some_and(|r| r.count > 0 && r.kind != kind)
+                && self.chain_rows[index].as_ref().is_some_and(|row| {
+                    if row.count == 0 || row.kind == kind {
+                        return false;
+                    }
+                    let previous = u64::from(row.count)
+                        .saturating_mul(crate::xr_round::CHAIN_HIT_POINTS)
+                        .saturating_add(row.earned_bonus);
+                    // Rebuild icons in place when a boost relabels a growing stock.
+                    let relabeled = boost_active
+                        && gains[index] > 0
+                        && count > row.count
+                        && chain.as_ref().is_some_and(|chain| {
+                            chain.total_points() == previous.saturating_add(gains[index])
+                        });
+                    !relabeled
+                })
             {
                 let old = self.chain_rows[index].take().unwrap();
                 self.retire_row(scene, old, index);
@@ -396,17 +442,19 @@ impl ComboDisplay {
             let row =
                 self.chain_rows[index].get_or_insert_with(|| Row::new(String::new(), 0, false, 0));
             let new_hit = count > 0 && (row.kind != kind || count > row.count);
-            if let Some(id) =
-                self.xp_stock_labels[index].filter(|_| self.xp_status.unwrap_or(0) > 0)
-            {
-                if new_hit {
+            if let Some(id) = self.xp_stock_labels[index].filter(|_| boost_active) {
+                if new_hit || gains[index] > 0 {
                     let previous =
                         u64::from(row.count) * crate::xr_round::CHAIN_HIT_POINTS + row.earned_bonus;
-                    let gain = chain
-                        .as_ref()
-                        .unwrap()
-                        .total_points()
-                        .saturating_sub(previous);
+                    let gain = if gains[index] > 0 {
+                        gains[index]
+                    } else {
+                        chain
+                            .as_ref()
+                            .unwrap()
+                            .total_points()
+                            .saturating_sub(previous)
+                    };
                     scene.update_info_panel(
                         id,
                         &[("XP PAYOUT", format!("X{CAT_BOOST_MULTIPLIER}  +{gain}"))],
@@ -445,7 +493,11 @@ impl ComboDisplay {
                 };
                 row.frames.push(id);
             }
-            if let Some(symbol) = self.symbols.iter().find(|s| s.kind == kind) {
+            if let Some(symbol) = self
+                .chain_icon_override
+                .map(|i| &self.symbols[i])
+                .or_else(|| self.symbols.iter().find(|s| s.kind == kind))
+            {
                 while row.icons.len() > (count as usize).min(MAX_CHAIN_ICONS) {
                     if let Some(id) = row.icons.pop() {
                         scene.remove_object(id);
@@ -746,6 +798,7 @@ impl ComboDisplay {
         scene.set_emission(id, 4.);
     }
     pub fn reset(&mut self, scene: &mut Scene) {
+        self.chain_icon_override = None;
         if self.chain_mode {
             self.sync_xp_status(scene, false, 0.);
             self.clear_rows(scene);
@@ -946,6 +999,78 @@ mod tests {
         (scene, display)
     }
     #[test]
+    fn temporary_wild_art_restores_both_rows_without_replacing_their_rewards() {
+        let (mut scene, mut display) = fixture();
+        display.chain_mode = true;
+        let wild = scene
+            .register_mesh_variants(
+                &[0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0., 1.],
+                &[0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3],
+                &[0., 1., 0., 0., 1., 0., 0., 1., 0., 0., 1., 0.],
+                false,
+            )
+            .unwrap();
+        display.symbols[2].asset = wild;
+        let chains = ["A", "B"].map(|kind| {
+            Some(crate::xr_round::FruitChain {
+                kind: kind.into(),
+                count: 3,
+                points: 10,
+                earned_bonus: Some(10),
+            })
+        });
+        display.sync_chains(&mut scene, &chains);
+        let count = scene.objects().len();
+        for kind in [Some("W"), Some("W"), None] {
+            display.set_chain_icon_override(&mut scene, kind, &chains);
+            assert!(display.retired.is_none());
+            assert_eq!(scene.objects().len(), count);
+            for (row, want) in display.chain_rows.iter().flatten().zip(["A", "B"]) {
+                assert_eq!(row.kind, want);
+                assert_eq!(row.earned_bonus, 10);
+                assert_eq!(row.icons.len(), 3);
+                assert!(row
+                    .icons
+                    .iter()
+                    .all(|id| (scene.variant_instances[id].0 == wild) == kind.is_some()));
+            }
+        }
+    }
+
+    #[test]
+    fn boosted_symbol_change_keeps_growing_stock_and_replaces_its_icon() {
+        let (mut scene, mut display) = fixture();
+        display.chain_mode = true;
+        let mut score = crate::xr_round::ComboScore::default();
+        score.set_boost_rows([("A", 120), ("B", 100)]);
+        assert!(score.register(1, "W", 50, true));
+        assert_eq!(score.hit_chain(1), Some(true));
+        display.sync_chains(&mut scene, &score.chains);
+        let old_row = display.chain_rows[0].as_ref().unwrap();
+        let (frame, wild_icon) = (old_row.frames[0], old_row.icons[0]);
+
+        score.activate_cat_wild();
+        display.sync_xp_status(&mut scene, false, score.cat_wild_remaining());
+        assert!(score.register(2, "W", 50, true));
+        assert_eq!(score.hit_chain(2), Some(true));
+        display.sync_chains_with_gains(&mut scene, &score.chains, score.last_hit_gains());
+
+        assert!(display.retired.is_none());
+        assert!(!scene.object_exists(wild_icon));
+        let first = display.chain_rows[0].as_ref().unwrap();
+        assert_eq!(
+            (first.kind.as_str(), first.count, first.earned_bonus),
+            ("A", 2, 250)
+        );
+        assert_eq!(first.frames[0], frame);
+        let second = display.chain_rows[1].as_ref().unwrap();
+        assert_eq!(
+            (second.kind.as_str(), second.count, second.earned_bonus),
+            ("B", 1, 210)
+        );
+    }
+
+    #[test]
     fn xp_status_tracks_sip_countdown_and_expiry() {
         let (mut scene, mut display) = fixture();
         display.sync_xp_status(&mut scene, true, 0.);
@@ -971,6 +1096,14 @@ mod tests {
                 .get_mut(&label)
                 .unwrap()
                 .update(vec![("XP PAYOUT", "X2  +260".into())]));
+        }
+        display.sync_chains_with_gains(&mut scene, &[None, None], [180, 360]);
+        for (label, gain) in ids.into_iter().zip([180, 360]) {
+            assert!(!scene
+                .info_panels
+                .get_mut(&label)
+                .unwrap()
+                .update(vec![("XP PAYOUT", format!("X2  +{gain}"))]));
         }
         display.sync_xp_status(&mut scene, false, 0.);
         assert_eq!(scene.objects()[&id].opacity, 0.);

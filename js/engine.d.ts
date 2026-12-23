@@ -531,7 +531,8 @@ export type Engine = Readonly<RawEngine & {
     setScenePlayback(options?:{delayMs?:number;maxExtrapolationMs?:number;maxDistance?:number}):void;
     /** Ordered deltas; overflow rejects atomically. Retry the same packet or reset the session. */
     enqueueScenePublication(bytes:Uint8Array,sampledAtMs:number,localObjects?:SceneObject[]):void;
-    scenePlaybackState():{enabled:boolean;timeMs:number|null;sequence:string;extrapolating:boolean;queued:number;bufferBytes:number;underruns:number;rebufferings:number;error:string|null};
+    setBladeExposure(sourceMs:number|null,keepHistory?:boolean):void;
+    scenePlaybackState():{matchedBlades:number;enabled:boolean;timeMs:number|null;sequence:string;extrapolating:boolean;queued:number;bufferBytes:number;underruns:number;rebufferings:number;error:string|null};
     /** Render-only prediction for dynamic cuttable wire meshes/lineage children. Default disabled; max 300ms. */
     setScenePrediction(options?:{horizonMs?:number}):void;
     /** Strictly increasing authoritative session timestamp. Reset with prediction disabled between sessions. */

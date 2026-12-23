@@ -78,7 +78,21 @@ pub struct CutReport {
     pub object_candidates: usize,
     pub bvh_nodes: usize,
     pub triangle_tests: usize,
-    piece_directions: Vec<Vec3>,
+    pub(crate) piece_directions: Vec<Vec3>,
+}
+impl CutReport {
+    /// World-space split axis for effects. Match the source even on multi-hit sweeps.
+    pub fn split_direction(&self, scene: &SceneManager, original: u32) -> Option<Vec3> {
+        self.pieces
+            .iter()
+            .zip(&self.piece_directions)
+            .find_map(|(id, direction)| {
+                let (source, _) = scene.cut_lineage.get(id)?;
+                (*source == original)
+                    .then(|| direction.try_normalize())
+                    .flatten()
+            })
+    }
 }
 #[derive(PartialEq)]
 pub struct CutSnapshot {
@@ -533,6 +547,18 @@ impl SceneManager {
         {
             self.static_revision = self.static_revision.wrapping_add(1);
         }
+    }
+    /// Swap the artwork on a live cut target without hiding its future fragments.
+    pub fn set_cut_proxy_hidden(&mut self, id: u32, hidden: bool) -> bool {
+        if !self.is_cuttable(id) || self.fading_pieces.contains_key(&id) {
+            return false;
+        }
+        let Some(object) = self.objects.get_mut(&id) else {
+            return false;
+        };
+        object.visual_fade = if hidden { 0. } else { 1. };
+        self.changed(id);
+        true
     }
     /// Vertex-color emission for primitive/triangle meshes; glTF owns its materials.
     pub fn set_emission(&mut self, id: u32, intensity: f32) -> bool {
@@ -1282,6 +1308,40 @@ impl SceneManager {
     pub fn add_triangle_mesh(&mut self, mesh: crate::cutting::CutMesh) -> Result<u32, String> {
         self.add_mesh_data(mesh.into())
     }
+    /// One immutable decorative asset for many instances, optionally using
+    /// authored halo strokes. No contact hull or per-instance geometry.
+    pub fn register_visual_mesh(
+        &mut self,
+        mesh: crate::cutting::CutMesh,
+        segments: &[[[f32; 3]; 3]],
+    ) -> Result<u32, String> {
+        if segments.len() > crate::cutting::MAX_TRIANGLES {
+            return Err("Invalid authored halo size".into());
+        }
+        let colors: Vec<_> = mesh
+            .triangles
+            .iter()
+            .map(|t| t.color.extend(1.).to_array())
+            .collect();
+        let data = crate::cutting_mesh::MeshData::visual_only(mesh);
+        #[cfg(any(target_arch = "wasm32", feature = "native-render"))]
+        if !segments.is_empty() {
+            let glow = crate::render::neon_glow::PreparedGlowMesh::from_segments(segments)
+                .ok_or("Invalid authored halo segments")?;
+            data.set_prepared_glow(Some(glow));
+        }
+        let id = self.allocate_id().ok_or("Mesh asset IDs exhausted")?;
+        self.mesh_variants.insert(
+            id,
+            MeshVariants {
+                variants: vec![data].into(),
+                colors: colors.into(),
+                registered: true,
+                varying_triangles: Vec::new().into(),
+            },
+        );
+        Ok(id)
+    }
     /// Internal visual fragments: no blade contacts, projectile motion or re-cutting.
     pub(crate) fn add_visual_triangle_mesh(
         &mut self,
@@ -1360,6 +1420,13 @@ impl SceneManager {
         self.render_revision = self.render_revision.wrapping_add(1);
         Ok(())
     }
+    /// Blade contacts still move spent fragments after their last allowed cut.
+    pub(crate) fn contact_meshes(&self) -> impl Iterator<Item = (&u32, &TriangleObject)> {
+        self.triangle_meshes
+            .iter()
+            .filter(|(id, mesh)| mesh.cuttable || self.projectiles.contains_key(id))
+    }
+
     pub fn is_cuttable(&self, id: u32) -> bool {
         self.triangle_meshes.get(&id).is_some_and(|o| o.cuttable)
     }

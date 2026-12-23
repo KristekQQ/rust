@@ -42,6 +42,7 @@ export function createIphoneFrames(camera) {
         if(!stream){
           const outgoing={'Content-Type':type, 'Content-Length':bytes.length};
           for(const key of ['x-frame-sequence','x-capture-time-ms','x-camera-id'])outgoing[key]=headers.get(key);
+          if(headers.has('x-clock-bound-ms'))outgoing['x-clock-bound-ms']=headers.get('x-clock-bound-ms');
           res.writeHead(200,outgoing).end(req.method==='HEAD'?undefined:bytes);return;
         }
         if(!res.headersSent)res.writeHead(200,{'Content-Type':'multipart/x-mixed-replace; boundary=frame'});

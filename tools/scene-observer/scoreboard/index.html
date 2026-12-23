@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Neon Arena · Výsledky</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" href="/slice.svg" type="image/svg+xml">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<header>
+  <div class="brand"><svg viewBox="0 0 42 36" aria-hidden="true"><path fill="#66ffec" d="M1 33 14 3h7L8 33zM14 33l9-21 4 9-5 12z"/><path fill="#ff538b" d="M22 3h8l11 30h-8z"/></svg>Neon Arena</div>
+  <span id="status" role="status">Načítám</span>
+  <a download href="/Skore.csv" aria-label="Stáhnout výsledky jako CSV"><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg><span>Stáhnout </span>CSV</a>
+</header>
+<main>
+<section class="record" aria-label="Rekord arény">
+  <img src="/slice.svg" alt="">
+  <div class="hero">
+    <div class="label"><svg viewBox="0 0 24 24"><path d="M7 4h10v6a5 5 0 0 1-10 0zM7 6H3v1q0 5 5 5m9-6h4v1q0 5-5 5m-4 3v5m-4 0h8"/></svg>Rekord arény</div>
+    <div class="score"><strong id="best">—</strong> <span>bodů</span></div>
+    <div class="who"><b id="champ"></b><span id="when"></span></div>
+  </div>
+</section>
+<section class="leaders" aria-labelledby="leaders-title" hidden>
+  <h2 id="leaders-title">Top 10 <span>Nejlepší kola</span></h2>
+  <ol id="leaders" role="list"></ol>
+</section>
+<section class="results">
+  <div class="toolbar">
+    <h1>Všechna kola <span id="count"></span></h1>
+    <div class="order" role="group" aria-label="Seřadit kola">
+      <button id="recent" aria-pressed="true">Nejnovější</button>
+      <button id="top" aria-pressed="false">Nejlepší</button>
+    </div>
+  </div>
+  <div class="sheet">
+    <table aria-label="Odehraná kola">
+      <thead><tr><th id="number">Kolo</th><th>Hráč</th><th>Datum a čas</th><th>Body</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <p id="empty">Načítám výsledky…</p>
+  </div>
+  <nav hidden><button id="prev">← Zpět</button><span id="page"></span><button id="next">Další →</button></nav>
+</section>
+</main>
+</body></html>

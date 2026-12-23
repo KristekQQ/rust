@@ -1,5 +1,17 @@
 import {WireCache} from './protocol.mjs';
 
+// Neon publishes pid-epochNanos-connectionCounter. Other scene transports
+// use opaque session names and rebase their asset tables on reconnect.
+const neonSession=/^(?:scene-)?(\d+)-(\d+)-(\d+)$/;
+export function canReuseSceneAssets(previous,next) {
+    if(previous===next)return true;
+    const before=neonSession.exec(previous),after=neonSession.exec(next);
+    if(!before||!after)return !before&&!after;
+    // A restarted APK can reuse both the PID and mesh IDs. A reset counter
+    // must invalidate the old renderer even if the PID happens to match.
+    return before[1]===after[1]&&BigInt(after[3])>BigInt(before[3]);
+}
+
 const u64=value=>BigInt.asUintN(64,value);
 // Ingest every ordered transport delta before ACK. Rendering may skip frames,
 // but must still receive assets introduced by any skipped publication.

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {installRoundRecorder} from '../tools/scene-observer/round-recorder.mjs';
+import {installRoundRecorder,mixedRoundIssue,playerMatteAt} from '../tools/scene-observer/round-recorder.mjs';
 
 function fixture(t,allowStandby){
     const button={},posts=[],recorders=[];
@@ -66,4 +66,33 @@ test('standard recorder still requires a live composite',async t=>{
     assert.equal(button.disabled,true);
     await button.onclick();
     assert.equal(recorders.length,0);
+});
+
+test('Neon recording requires the current floor and a visible foreground on the GPU canvas',()=>{
+    const ok={live:true,synchronized:true,floor:{session:'new',state:'complete',alignmentRequired:false},
+        pose:{session:'new',cameraId:'phone'},cameraId:'phone',frameAge:30,playerAge:30,opacity:1,coverage:.12};
+    assert.equal(mixedRoundIssue(ok),'');
+    for(const bad of [{live:false},{pose:null},{pose:{...ok.pose,session:'old'}},
+        {floor:{...ok.floor,alignmentRequired:true}},{cameraId:'other'},{frameAge:1500},
+        {coverage:0},{playerAge:530},{synchronized:false},{synchronized:undefined},{coverage:undefined},{opacity:0}]){
+        assert.ok(mixedRoundIssue({...ok,...bad}),JSON.stringify(bad));
+    }
+});
+
+test('missing player through the start window never saves a game-only round',async t=>{
+    const {button,frame,recorders,posts}=fixture(t,true);
+    await button.onclick();
+    await recorders[0].stop();
+    frame(0,false);frame(64,false);frame(62,false);frame(59,false);frame(30,true);
+    assert.equal(recorders.length,1);
+    assert.ok(!posts.includes('/api/round/begin'));
+    assert.match(button.textContent,/Nenahráno/);
+});
+
+test('alpha must overlap the tracked torso inside the padded TV frame',()=>{
+    const w=320,h=180,rgba=new Uint8Array(w*h*4);
+    for(let y=50;y<130;y++)for(let x=184;x<210;x++)rgba[(y*w+x)*4+3]=255;
+    assert.equal(playerMatteAt(rgba,w,h,[.5,.5]),false);
+    assert.equal(playerMatteAt(rgba,w,h,null),false);
+    assert.equal(playerMatteAt(rgba,w,h,[.61,.5]),true);
 });

@@ -2256,6 +2256,49 @@ impl SceneRenderer {
         self.effects = Some(effects);
     }
 
+    /// Warm alpha-tested sprites for both native paths. The floor can leave
+    /// either eye's view, bypassing SSR and its material-mask attachment.
+    /// No scene changes or GPU submissions.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn prewarm_masked_sprites(
+        &mut self,
+        color_format: wgpu::TextureFormat,
+        depth_format: wgpu::TextureFormat,
+        negative_projection: bool,
+    ) {
+        let mut colors = [[0.; 3]; MAX_LIGHTS];
+        for (color, light) in colors.iter_mut().zip(self.scene.lights().values()) {
+            *color = light.color.to_array();
+        }
+        let key = super::gltf_gpu::PipelineKey {
+            format: color_format,
+            depth_format,
+            reflected: negative_projection,
+            clipped: false,
+            material_mask: true,
+            packed_depth: false,
+            shadow: false,
+            single_static_shadow: false,
+            light_class: crate::render_lights::LightClass::from_colors(
+                colors,
+                self.appearance.enabled(),
+            ),
+        };
+        for material_mask in [true, false] {
+            self.gltf_gpu.prewarm_sprites(
+                &self.device,
+                super::gltf_gpu::PipelineKey {
+                    material_mask,
+                    ..key
+                },
+                self.scene
+                    .sprite_ids
+                    .iter()
+                    .filter_map(|id| self.gltf_models.get(id)),
+            );
+        }
+    }
+
     fn ensure_color_pipelines(&mut self, key: ColorPipelineKey, effects: &wgpu::BindGroupLayout) {
         self.pipelines.entry(key).or_insert_with(|| {
             let _scope = super::profiler::cpu_scope("pipeline.main.create");

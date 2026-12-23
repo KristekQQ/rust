@@ -1504,6 +1504,10 @@ pub fn enqueue_scene_publication(
     cutting_command(|scene| scene.enqueue_scene_publication(bytes, sampled_at_ms, local_ids))
 }
 #[wasm_bindgen]
+pub fn set_blade_exposure(source_ms: Option<f64>, keep_history: bool) -> Result<(), JsValue> {
+    cutting_command(|scene| scene.set_blade_exposure(source_ms, keep_history))
+}
+#[wasm_bindgen]
 pub fn scene_playback_state() -> Result<String, JsValue> {
     cutting_command(|scene| Ok(scene.scene_playback_state().to_string()))
 }

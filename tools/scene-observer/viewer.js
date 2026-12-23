@@ -1,4 +1,4 @@
-import {installRoundRecorder} from './round-recorder.mjs';
+import {installRoundRecorder,mixedRoundIssue,playerMatteAt} from './round-recorder.mjs';
 import {BIRD_FLIGHTS,FEATHER_SPECIES} from '../../examples/neon-arena/bird-flight.js';
 import {createArenaCabinet} from '../../examples/neon-arena/cabinet.js';
 import {installAudioControls} from '../../examples/shared/audio-controls.js';
@@ -7,12 +7,12 @@ import {WireCache,decodePacket,decodeRecording} from './protocol.mjs';
 import {createHelmet,createNativeSwords} from './scene.js';
 import {decodeByteDelta,isByteDelta} from './byte-delta.mjs';
 import {InterpolationCadence} from './interpolation-policy.mjs';
-import {SceneInbox} from './scene-inbox.mjs';
+import {SceneInbox,canReuseSceneAssets} from './scene-inbox.mjs';
 import {PersonFrameSource,torsoDepthPlane} from './person-depth.mjs';
 import {normalizeExternalCamera} from './external-camera-gltf.mjs';
 import {stationOperator,externalCameraFeed,LEGACY_MOBILE_CAMERA_ID,readCameraStatus} from './external-camera-feed.mjs';
 import {cameraViewport,matchesCameraAspect,personFrameReadback,TV_ASPECT} from './external-camera-viewport.mjs';
-import {CameraSceneSync,MatteDebounce,MAX_SYNC_SKEW_MS,playbackServerTime,usableDepthPose,bodySample} from './camera-scene-sync.mjs';
+import {BladeExposure,CameraSceneSync,MatteDebounce,MAX_SYNC_SKEW_MS,playbackServerTime,usableDepthPose,bodySample} from './camera-scene-sync.mjs';
 const params=new URLSearchParams(location.search),canvas=document.querySelector('canvas'),veil=document.querySelector('#veil');
 const externalFeed=externalCameraFeed(params.get('feed'));
 // Mobile external-camera views use the calibrated 16:9 presentation by default.
@@ -28,10 +28,20 @@ let waitingScene=null,lastEnqueuedMeta=null,clockedPlayback=false,questArrivalAg
 let previousSourceTime=null,sourcePeriod=0;
 let deferredAck=null;
 const cameraSync=new CameraSceneSync();
+const bladeExposure=new BladeExposure();
+let pinnedExposure=null,collectingBlades=false;
+function pinBlades(at,collect=false){
+    if(at===pinnedExposure && collect===collectingBlades)return;
+    engine?.setBladeExposure?.(at,collect);
+    pinnedExposure=at;
+    collectingBlades=collect;
+}
 const matteDebounce=new MatteDebounce();
-let syncMetrics=null;
+let syncMetrics=null,lastPlayerAt=-Infinity;
 let lastMatchAt=-Infinity,firstTimedMatteAt=-Infinity,unclockedMatte=null;
 function clearCameraSync(){
+    lastPlayerAt=-Infinity;
+    bladeExposure.reset();pinBlades(null);
     cameraSync.clear();lastMatchAt=-Infinity;firstTimedMatteAt=-Infinity;
     unclockedMatte?.release?.();unclockedMatte=null;
 }
@@ -103,7 +113,7 @@ if(tvMode && (!externalFeed.iphone||stationOperator)){
     calibration.target='_blank';calibration.rel='noopener';calibration.textContent='Kalibrace '+externalFeed.cameraName;
     overlayControls.append(calibration);
 }
-const recordRound=tvMode && stationOperator && params.get('record')==='1'?installRoundRecorder(canvas,overlayControls):null;
+const recordRound=tvMode && stationOperator && params.get('record')==='1'?installRoundRecorder(canvas,overlayControls,{allowStandby:true}):null;
 let floorCapture=null,personCamera=null,personFrameAt=-Infinity,personLayerKey='',personFrameDiagnostics=null;
 let depthCapability=false,personUploads=0,personDisplayTicks=0,lastDisplayedPersonAt=-Infinity;
 let rateWindowAt=performance.now(), rateWindowTicks=0, personFps=0;
@@ -113,6 +123,11 @@ function uploadPersonFrame(width,height,rgba,metrics){
     const started=performance.now();
     engine.setPersonFrame(width,height,new Uint8Array(rgba.buffer,rgba.byteOffset,rgba.byteLength));
     personFrameAt=performance.now();
+    const head=lastMeta?.state?.head?.position;
+    if(recordRound && head?.length===3){
+        const torso=engine.worldToScreen([head[0],head[1]-.32,head[2]]);
+        if(playerMatteAt(rgba,width,height,torso))lastPlayerAt=personFrameAt;
+    }
     personUploads++;
     personFrameDiagnostics={...metrics,uploadMs:personFrameAt-started,width,height,at:personFrameAt};
 }
@@ -148,8 +163,14 @@ function presentPerson(now){
     const sceneTime=active?playbackServerTime(playbackState,lastMeta):null;
     const sceneAt=Number.isFinite(sceneTime)&&serverNow-sceneTime<400?sceneTime:null;
     const allowDegraded=enabled&&(sceneAt===null||now-Math.max(lastMatchAt,firstTimedMatteAt)>250);
+    const aligned=floorCapture?.state==='complete' && !floorCapture.alignmentRequired
+        && floorCapture.session===externalCameraSession;
     if(enabled){
-        let frame=active?cameraSync.takeFor(sceneAt,allowDegraded,personCamera.sceneOffsetMs,personFrameDiagnostics?.captureAt):null;
+        // Keep a leading image queued until Rust also has the upper tracking sample.
+        const through=aligned && clockedPlayback && !allowDegraded && Number.isFinite(sceneAt)
+            && Number.isFinite(lastEnqueuedMeta?.sourceSampledAt)
+            ? lastMeta.sampledAt + (lastEnqueuedMeta.sourceSampledAt - lastMeta.sourceSampledAt) : Infinity;
+        let frame=active?cameraSync.takeFor(sceneAt,allowDegraded,personCamera.sceneOffsetMs,personFrameDiagnostics?.captureAt,through):null;
         if(!active&&allowDegraded)frame=unclockedMatte;
         if(frame){
             if(frame!==unclockedMatte)unclockedMatte?.release?.();
@@ -170,8 +191,11 @@ function presentPerson(now){
     const opacity=ready?Number(personLayer.range.value)/100:0;
     const state=!enabled?'off':matched?'matched':degraded?'unsynced':active?'aligning':Number.isFinite(captureAt)?'stale':'unstamped';
     const questUncertainty=uncertainty+(lastMeta?.clockUncertaintyMs??Infinity);
-    const cameraUncertainty=cameraStatus?.timing?.clockBoundMs;
-    syncMetrics={state,opacity,sceneOffsetMs:personCamera?.sceneOffsetMs??0,skewMs:skew,cameraAgeMs:Number.isFinite(captureAt)?serverNow-captureAt:null,
+    // A legacy camera relay has only a periodic clock bound. An explicitly
+    // unclocked frame must never inherit the bound from a different image.
+    const cameraUncertainty=personFrameDiagnostics?.clockBoundMs===undefined
+        ?cameraStatus?.timing?.clockBoundMs:personFrameDiagnostics.clockBoundMs;
+    syncMetrics={state,opacity,matchedBlades:playbackState?.matchedBlades??0,sceneOffsetMs:personCamera?.sceneOffsetMs??0,skewMs:skew,cameraAgeMs:Number.isFinite(captureAt)?serverNow-captureAt:null,
         sceneAgeMs:Number.isFinite(sceneAt)?serverNow-sceneAt:null,targetDelayMs:active?cameraSync.targetDelay:null,
         questArrivalAgeMs:questArrivalAge,cameraArrivalAgeMs:cameraSync.latest===null?null:cameraSync.cameraAge,
         questClockUncertaintyMs:Number.isFinite(questUncertainty)?questUncertainty:null,
@@ -191,13 +215,19 @@ function presentPerson(now){
                     :state==='unstamped'?'Obraz bez času snímku':state==='stale'?'Čas obrazu není aktuální':'';
         if(ready)syncLabel.textContent+=` · osoba ${Math.round(personFps)} FPS`;
         syncLabel.title=[
+            'Meče synchronizované se snímkem: '+syncMetrics.matchedBlades,
             Number.isFinite(questUncertainty)?`Odhad nejistoty hodin Questu ±${Math.ceil(questUncertainty)} ms.`:'',
             Number.isFinite(cameraUncertainty)?`Odhad nejistoty hodin kamery ±${Math.ceil(cameraUncertainty)} ms.`:'',
         ].filter(Boolean).join(' ');
     }
     // A previous headset pose can put the virtual floor in front of the player's legs.
-    const aligned=floorCapture?.state==='complete' && !floorCapture.alignmentRequired
-        && floorCapture.session===externalCameraSession;
+    const tracking=!!(enabled && aligned && clockedPlayback && lastMeta?.state?.head
+        && params.get('source')==='native');
+    const valid=tracking && ready && matched && Number.isFinite(cameraUncertainty)
+        && questUncertainty + cameraUncertainty <= MAX_SYNC_SKEW_MS;
+    syncMetrics.synchronized=valid;
+    const pin=bladeExposure.sample(lastMeta,captureAt,personCamera?.sceneOffsetMs,valid);
+    pinBlades(pin,tracking && (!valid || pin!==null));
     const next=playbackMetadata[0]?.meta??waitingScene?.meta;
     const body=bodySample(lastMeta,next,matched?sceneAt-skew:null);
     const poseCurrent=replay || usableDepthPose(serverNow-body.sampledAt,questUncertainty,matched,skew,
@@ -396,7 +426,7 @@ async function pollFloorCapture(){
 }
 async function initScene(newSession,isNative=false,isScene=false){
     resetPlayback(false);engine?.setScenePrediction({horizonMs:0});
-    if(isScene&&engine&&!initializing&&requestedScene===isScene){
+    if(isScene&&engine&&!initializing&&requestedScene===isScene&&canReuseSceneAssets(session,newSession)){
         audio.reset();transportBase=null;fatalError=null;pending=null;
         session=requestedSession=newSession;cadence=new InterpolationCadence();firstSnapshot=true;
         inbox=new SceneInbox({sequence:appliedWireSequence,revisions:appliedRevisions,buffered:!replay});
@@ -415,7 +445,7 @@ async function initScene(newSession,isNative=false,isScene=false){
         nativeMode=requestedNative;
         veil.hidden=false;veil.textContent='Připravuji scénu…';session=requestedSession;pending=null;lastMeta=null;
         debugBounds?.dispose();debugBounds=null;
-        engine?.dispose();
+        engine?.dispose();engine=null;
         depthCapability=false;
         engine=await initEngine(canvas,{backend:params.get('backend')==='webgl'?'webgl':'auto'});
         // Tabs can briefly load bindings from an earlier build during a local update.
@@ -646,9 +676,17 @@ function renderUpdate(now){
             if(!replay){samples.push({ageMs,uncertaintyMs:bound,applyMs:lastApplied-started,at:now});if(samples.length>1800)samples.shift();}
         }
         presentPerson(now);
-        recordRound?.(lastMeta,!!(!replay&&lastMeta&&!fatalError&&age()<1500&&!document.hidden
-            &&camera==='external'&&personCamera&&Number(personLayer.range.value)>0
-            &&now-personFrameAt<1500&&cameraStatus?.cameraId===personCamera.cameraId));
+        if(recordRound){
+            const checkedAt=performance.now();
+            const issue=mixedRoundIssue({
+                live:!replay&&lastMeta&&!fatalError&&age()<1500&&!document.hidden,
+                floor:floorCapture,pose:camera==='external'?personCamera:null,cameraId:cameraStatus?.cameraId,
+                synchronized:syncMetrics?.synchronized,
+                opacity:depthCapability?syncMetrics?.opacity:0,frameAge:checkedAt-personFrameAt,
+                coverage:personFrameDiagnostics?.coverage,playerAge:checkedAt-lastPlayerAt,
+            });
+            recordRound(lastMeta,!issue,issue);
+        }
         const elapsed=now-rateAt;if(elapsed>=1000){rate=receivedBytes/1024/(elapsed/1000);receivedBytes=0;rateAt=now;}
         const sceneAge=age(),bound=uncertainty+(lastMeta?.clockUncertaintyMs??0);
         if(document.hidden||(!replay&&sceneAge>1500))audio.mixer?.stopAll();

@@ -329,6 +329,9 @@ impl RenderQueue {
         }
         for id in &candidates {
             let object = &scene.objects()[id];
+            if object.visual_fade == 0. {
+                continue;
+            }
             let options = object.render_options;
             let data = &object.render_data;
             let index = match object.mesh {

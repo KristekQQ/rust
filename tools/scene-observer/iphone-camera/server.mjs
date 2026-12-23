@@ -124,6 +124,7 @@ export function createCameraHandlers({origin: capture, sharp}) {
     }
     response(res,200,bytes,isRaw?'image/jpeg':packed?'application/x-neon-matte':'image/png',{
       'X-Frame-Sequence':String(frame.sequence),'X-Camera-Id':cameraId,'X-Capture-Time-Ms':String(frame.capturedAt),
+      'X-Clock-Bound-Ms':String(frame.timing.clockBoundMs ?? 'unknown'),
     });
   }
   const pairingPage = page(`<title>Párování kamery iPhonu</title><h1>Kamera iPhonu</h1><form action="/pair" method="post"><label>Šestimístný kód <input name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required></label> <button>Připojit iPhone</button></form>`);

@@ -9,6 +9,8 @@ const DX: f32 = 0.15;
 const DY: f32 = 0.112;
 const DELETE: usize = 26;
 const ACCEPT: usize = 27;
+const EMPTY_HINT: &str = "TRIGGER  PICK    A  SKIP";
+const SAVE_HINT: &str = "OK  SAVE    A  SAVE + START";
 
 pub(super) struct Keyboard {
     keys: Vec<u32>,
@@ -64,14 +66,14 @@ impl Keyboard {
             Vec3::new(0., TOP + 0.15, Z),
             0.95,
             0.085,
-            "INICIALY  _ _ _",
+            "INITIALS  ---",
         )?;
         let hint = label(
             scene,
             Vec3::new(0., TOP - 4. * DY, Z),
             1.12,
             0.065,
-            "NAMIR A STISKNI SPOUST   A PRESKOCIT",
+            EMPTY_HINT,
         )?;
         for pointer in pointers {
             scene.set_emission(pointer, 1.5);
@@ -153,10 +155,23 @@ impl Keyboard {
                 }
                 _ => continue,
             }
-            let slots = format!("{:_<3}", self.initials);
-            scene.update_info_panel(self.display, &[("", format!("INICIALY  {slots}"))]);
+            let slots = format!("{:-<3}", self.initials);
+            let hint = if self.initials.is_empty() {
+                EMPTY_HINT
+            } else {
+                SAVE_HINT
+            };
+            scene.update_info_panel(self.hint, &[("", hint.into())]);
+            scene.update_info_panel(self.display, &[("", format!("INITIALS  {slots}"))]);
         }
         false
+    }
+
+    pub fn save_failed(&self, scene: &mut SceneManager) {
+        scene.update_info_panel(
+            self.hint,
+            &[("", "SAVE FAILED   OK RETRY   DEL CLEAR".into())],
+        );
     }
 
     pub fn close(self, scene: &mut SceneManager) {

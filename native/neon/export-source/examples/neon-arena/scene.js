@@ -86,8 +86,8 @@ export async function createScene(scene) {
             PAYTABLE_ORIGIN[1]+Math.cos(boardTilt)*(y-1.2)-Math.sin(boardTilt)*depth,
             PAYTABLE_ORIGIN[2]-Math.sin(PAYTABLE_YAW)*x+Math.cos(PAYTABLE_YAW)*localZ];
     };
-    const comboRules = scene.createTextPanel({title:'BONUS ZA TROJICI',lines:['WILD NAHRADI KAZDE OVOCE'],position:onBoard(0,2.36,-.05),width:1.65,height:.13}).setRotation([boardTilt,PAYTABLE_YAW,0]);
-    const catalog=[...fruits].sort((a,b)=>FRUIT_POINTS[a.name].points-FRUIT_POINTS[b.name].points).concat(wild);
+    const comboRules = scene.createTextPanel({title:'BONUS 3 / 4 / 5',lines:['WILD MATCHES ANY FRUIT'],position:onBoard(0,2.36,-.05),width:1.65,height:.13}).setRotation([boardTilt,PAYTABLE_YAW,0]);
+    const catalog=[...fruits].sort((a,b)=>FRUIT_POINTS[a.name].points-FRUIT_POINTS[b.name].points);
     const rowPositions=catalog.map((_,i)=>/** @type {import('../../js/engine.d.ts').Vector3} */ ([0,2.15-i*.215,-2.65]));
     const galleryPositions=catalog.flatMap((_,row)=>[-.46,-.16,.14].map(x=>
         /** @type {import('../../js/engine.d.ts').Vector3} */ (onBoard(x,rowPositions[row][1]))));

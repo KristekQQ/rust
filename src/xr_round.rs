@@ -76,7 +76,14 @@ pub struct ComboScore {
     display_kind: String,
     display_count: u32,
     chain_wild: [bool; 2],
-    last_chain_index: Option<usize>,
+    last_chain_total: u64,
+    chain_limit: Option<u32>,
+    boost_chain_bonus: bool,
+    boost_rows: Option<[(String, u32); 2]>,
+    // Only games with dedicated boost rows lock the drink to each launch.
+    boosted_targets: Vec<u32>,
+    last_hit_tier: u32,
+    last_hit_gains: [u64; 2],
     // Relative creation order: 0 = vacant, 1 = older, 2 = newer.
     // Bounded ranks avoid counter overflow during arbitrarily long rounds.
     chain_age: [u8; 2],
@@ -129,15 +136,60 @@ impl ComboScore {
         }
         self.enabled = true;
         self.targets.insert(id, (kind.into(), points, wild));
+        if self.boost_rows.is_some() {
+            self.boosted_targets
+                .retain(|&target| target != id && self.targets.contains_key(&target));
+            if self.cat_wild_remaining > 0. {
+                self.boosted_targets.push(id);
+            }
+        }
         true
+    }
+    /// Artwork and payout must agree even if the drink begins or ends mid-flight.
+    pub fn target_boosted(&self, id: u32) -> bool {
+        if self.boost_rows.is_some() {
+            self.boosted_targets.contains(&id) && self.targets.contains_key(&id)
+        } else {
+            self.cat_wild_remaining > 0.
+        }
+    }
+    pub fn retain_targets(&mut self, mut live: impl FnMut(u32) -> bool) {
+        self.targets.retain(|&id, _| live(id));
+        self.boosted_targets
+            .retain(|id| self.targets.contains_key(id));
     }
     pub fn reset(&mut self) {
         *self = Self {
             enabled: self.enabled,
             chain_mode: self.chain_mode,
+            chain_limit: self.chain_limit,
+            boost_chain_bonus: self.boost_chain_bonus,
+            boost_rows: self.boost_rows.take(),
             targets: std::mem::take(&mut self.targets),
             ..Self::default()
         };
+    }
+    /// Optional per-row auto-bank. Unconfigured games keep open-ended chains.
+    pub fn set_chain_limit(&mut self, limit: u32) {
+        self.chain_limit = (limit > 0).then_some(limit);
+    }
+    /// Opt in to line bonuses in addition to the drink's guaranteed payout.
+    pub fn set_boost_chain_bonus(&mut self, enabled: bool) {
+        self.boost_chain_bonus = enabled;
+    }
+    /// Use fixed symbols and prices for both rows on each boosted cut.
+    /// Existing rows keep their progress and adopt these symbols on the cut.
+    pub fn set_boost_rows(&mut self, rows: [(&str, u32); 2]) {
+        self.boost_rows = Some(rows.map(|(kind, points)| (kind.into(), points)));
+        self.set_boost_chain_bonus(true);
+    }
+    /// Highest row count reached by this hit, including rows banked immediately.
+    pub fn last_hit_tier(&self) -> u32 {
+        self.last_hit_tier
+    }
+    /// Actual score credited per row before a full row is cleared.
+    pub fn last_hit_gains(&self) -> [u64; 2] {
+        self.last_hit_gains
     }
     pub fn set_chain_mode(&mut self, enabled: bool) {
         if self.chain_mode == enabled {
@@ -149,15 +201,30 @@ impl ComboScore {
     /// Consume an original target once. A third ordinary kind replaces the
     /// oldest chain; its previously earned reward remains in the score.
     pub fn hit_chain(&mut self, id: u32) -> Option<bool> {
+        self.last_hit_tier = 0;
+        self.last_hit_gains = [0; 2];
+        let boosted = self.target_boosted(id);
         let (kind, points, wild) = self.targets.remove(&id)?;
         self.last_lost_bonus = 0;
-        if self.cat_wild_remaining > 0.0 {
+        if boosted {
+            self.boosted_targets.retain(|&target| target != id);
             // credit_chain always adds its guaranteed ten. Store the remainder
             // on each stock, including the boosted part of that guaranteed hit.
-            let per_stock = (CHAIN_HIT_POINTS + u64::from(points)) * self.xp_multiplier();
-            let bonus = Some(per_stock - CHAIN_HIT_POINTS);
-            self.credit_chain(0, kind.clone(), points, true, bonus);
-            self.credit_chain(1, kind, points, true, bonus);
+            let multiplier = CAT_BOOST_MULTIPLIER;
+            for index in 0..self.chains.len() {
+                let (kind, points, wild) = self.boost_rows.as_ref().map_or_else(
+                    || (kind.clone(), points, true),
+                    |rows| (rows[index].0.clone(), rows[index].1, false),
+                );
+                let per_stock = (CHAIN_HIT_POINTS + u64::from(points)) * multiplier;
+                self.credit_chain(
+                    index,
+                    kind,
+                    points,
+                    wild,
+                    Some(per_stock - CHAIN_HIT_POINTS),
+                );
+            }
             return Some(true);
         }
         let slot = if wild {
@@ -193,9 +260,11 @@ impl ComboScore {
         wild: bool,
         fixed_bonus: Option<u64>,
     ) {
+        let before = self.score;
         self.score = self.score.saturating_add(CHAIN_HIT_POINTS);
+        let relabel = !wild && (self.chain_wild[index] || fixed_bonus.is_some());
         if !wild
-            && !self.chain_wild[index]
+            && !relabel
             && self.chains[index]
                 .as_ref()
                 .is_some_and(|chain| chain.kind != kind)
@@ -211,7 +280,7 @@ impl ComboScore {
             .map_or(0, FruitChain::nominal_value);
         let old_count = self.chains[index].as_ref().map_or(0, |chain| chain.count);
         if let Some(chain) = self.chains[index].as_mut() {
-            if !wild && self.chain_wild[index] {
+            if relabel {
                 chain.kind = kind;
                 chain.points = points;
                 self.chain_wild[index] = false;
@@ -223,7 +292,11 @@ impl ComboScore {
             self.chain_age[index] = 2;
             self.chains[index] = Some(FruitChain {
                 earned_bonus: None,
-                kind: if wild { "ZOLIK".into() } else { kind },
+                kind: if wild && self.boost_rows.is_none() {
+                    "ZOLIK".into()
+                } else {
+                    kind
+                },
                 count: 1,
                 points,
             });
@@ -234,17 +307,32 @@ impl ComboScore {
             .expect("chain was inserted or grown");
         let new_value = chain.nominal_value();
         let new_count = chain.count;
-        // Cat credits are fixed by the hit target, independent of each row's
-        // kind/count. Later normal growth cannot reprice those earned credits.
-        let bonus = fixed_bonus.unwrap_or_else(|| new_value.saturating_sub(old_value));
+        self.last_hit_tier = self.last_hit_tier.max(new_count);
+        // Price only this new step. A wild row can later adopt a different
+        // fruit, which must not change the price of earlier boosted hits.
+        let bonus = match fixed_bonus {
+            Some(base) if self.boost_chain_bonus => {
+                let step = u64::from(new_count.saturating_sub(2))
+                    .saturating_mul(u64::from(points))
+                    .saturating_mul(CAT_BOOST_MULTIPLIER);
+                base.saturating_add(step)
+            }
+            Some(base) => base,
+            None => new_value.saturating_sub(old_value),
+        };
         self.chains[index].as_mut().unwrap().earned_bonus =
             Some(earned_bonus.saturating_add(bonus));
         self.score = self.score.saturating_add(bonus);
+        self.last_hit_gains[index] = self.score - before;
         let new_triples = new_count / 3;
         self.triples = self
             .triples
             .saturating_add(new_triples.saturating_sub(old_count / 3));
-        self.last_chain_index = Some(index);
+        // Preserve the payout for cut feedback even after clearing this slot.
+        self.last_chain_total = self.chain_total_points(index);
+        if self.chain_limit.is_some_and(|limit| new_count >= limit) {
+            self.bank_chain(index);
+        }
     }
     pub fn chain_bonus_points(&self, index: usize) -> u64 {
         self.chains
@@ -263,8 +351,7 @@ impl ComboScore {
             })
     }
     pub fn last_chain_total_points(&self) -> u64 {
-        self.last_chain_index
-            .map_or(0, |index| self.chain_total_points(index))
+        self.last_chain_total
     }
     pub fn bank_chain(&mut self, index: usize) -> Option<u64> {
         self.chains.get(index)?.as_ref()?;
@@ -676,6 +763,225 @@ mod tests {
         long.bank_all();
         beginner.bank_all();
         assert_eq!((long.score, safe.score, beginner.score), (160, 80, 60));
+    }
+    #[test]
+    fn five_symbol_rollover_preserves_every_hit_and_the_other_chain() {
+        let mut score = ComboScore::default();
+        score.set_chain_limit(5);
+        score.reset();
+        chain_hit(&mut score, 0, "B", 20, false);
+        for id in 1..=7 {
+            chain_hit(&mut score, id, "A", 10, false);
+            if id == 5 {
+                assert!(score.chains[1].is_none());
+                assert_eq!(score.last_chain_total_points(), 110);
+            }
+        }
+        assert_eq!(score.chains[0].as_ref().unwrap().count, 1);
+        assert_eq!(score.chains[1].as_ref().unwrap().count, 2);
+        assert_eq!(score.score, 140);
+        assert_eq!(score.bank_all(), 0);
+    }
+    #[test]
+    fn boosted_line_steps_are_paid_once_per_row_and_restart_at_five() {
+        let mut score = ComboScore::default();
+        score.set_chain_limit(5);
+        score.set_boost_chain_bonus(true);
+        score.reset();
+        score.activate_cat_wild();
+        for (i, (kind, tier, gain)) in [
+            ("A", 1, 120),
+            ("B", 2, 120),
+            ("C", 3, 200),
+            ("D", 4, 280),
+            ("W", 5, 360),
+            ("F", 1, 120),
+            ("G", 2, 120),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let before = score.score;
+            chain_hit(&mut score, i as u32, kind, 20, kind == "W");
+            assert_eq!(score.score - before, gain);
+            assert_eq!(score.last_hit_tier(), tier);
+            assert_eq!(score.last_hit_gains(), [gain / 2; 2]);
+            for row in &score.chains {
+                assert_eq!(row.as_ref().map_or(0, |c| c.count), tier % 5);
+            }
+            assert_eq!(score.hit_chain(i as u32), None);
+            assert_eq!(score.score - before, gain);
+        }
+    }
+
+    #[test]
+    fn boosted_hit_banks_only_full_row_and_never_reprices_old_hits() {
+        let mut score = ComboScore::default();
+        score.set_chain_limit(5);
+        score.set_boost_chain_bonus(true);
+        for id in 0..4 {
+            chain_hit(&mut score, id, "A", 10, false);
+        }
+        chain_hit(&mut score, 4, "B", 40, false);
+        let before = score.score;
+        score.activate_cat_wild();
+        chain_hit(&mut score, 5, "C", 20, false);
+        assert_eq!(score.score - before, 180 + 60);
+        assert_eq!(score.last_hit_gains(), [180, 60]);
+        assert!(score.chains[0].is_none());
+        assert_eq!(score.chain_total_points(1), 70);
+        score.advance_cat_wild(20.);
+        let at_expiry = score.score;
+        chain_hit(&mut score, 6, "B", 40, false);
+        assert_eq!(score.score - at_expiry, 50);
+        assert_eq!(score.chain_total_points(1), 120);
+    }
+
+    #[test]
+    fn boost_follows_launch_across_both_time_boundaries() {
+        let mut score = ComboScore::default();
+        score.set_boost_rows([("MELOUN", 120), ("HROZNY", 100)]);
+        assert!(score.register(1, "TRESEN", 10, false));
+        score.activate_cat_wild();
+        assert!(score.register(2, "TRESEN", 10, false));
+        assert!(score.register(3, "TRESEN", 10, false));
+        assert!(!score.target_boosted(1));
+        assert_eq!(score.hit_chain(1), Some(true));
+        assert_eq!(score.last_hit_gains(), [10, 0]);
+        assert_eq!(score.hit_chain(2), Some(true));
+        assert_eq!(score.last_hit_gains(), [260, 220]);
+        score.advance_cat_wild(CAT_BOOST_SECONDS);
+        assert!(score.target_boosted(3));
+        assert_eq!(score.hit_chain(3), Some(true));
+        assert_eq!(score.last_hit_gains(), [500, 220]);
+        assert!(!score.target_boosted(3));
+        assert!(score.register(4, "HROZNY", 100, false));
+        assert_eq!(score.hit_chain(4), Some(true));
+        assert_eq!(score.last_hit_gains(), [0, 110]);
+        score.activate_cat_wild();
+        assert!(score.register(5, "TRESEN", 10, false));
+        score.retain_targets(|_| false);
+        assert!(score.boosted_targets.is_empty());
+    }
+
+    #[test]
+    fn configured_boost_rows_price_every_cut_and_roll_over_at_five() {
+        let mut score = ComboScore::default();
+        score.set_chain_limit(5);
+        score.set_boost_rows([("MELOUN", 120), ("HROZNY", 100)]);
+        score.reset();
+        score.activate_cat_wild();
+
+        for (id, (kind, tier, gains)) in [
+            ("JABLKO", 1, [260, 220]),
+            ("SVESTKA", 2, [260, 220]),
+            ("JABLKO", 3, [500, 420]),
+            ("SVESTKA", 4, [740, 620]),
+            ("ZOLIK", 5, [980, 820]),
+            ("JABLKO", 1, [260, 220]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let before = score.score;
+            chain_hit(&mut score, id as u32, kind, 50, kind == "ZOLIK");
+            assert_eq!(score.last_hit_gains(), gains);
+            assert_eq!(score.last_hit_tier(), tier);
+            assert_eq!(score.score - before, gains[0] + gains[1]);
+            if tier == 5 {
+                assert!(score.chains.iter().all(Option::is_none));
+            } else {
+                for (row, (kind, points)) in
+                    score.chains.iter().zip([("MELOUN", 120), ("HROZNY", 100)])
+                {
+                    let row = row.as_ref().unwrap();
+                    assert_eq!(
+                        (row.kind.as_str(), row.count, row.points),
+                        (kind, tier, points)
+                    );
+                }
+            }
+            assert_eq!(score.hit_chain(id as u32), None);
+            assert_eq!(score.score - before, gains[0] + gains[1]);
+        }
+    }
+
+    #[test]
+    fn configured_natural_wild_shows_its_fruit_and_still_adopts_an_ordinary_kind() {
+        let mut score = ComboScore::default();
+        score.set_boost_rows([("MELOUN", 120), ("HROZNY", 100)]);
+        chain_hit(&mut score, 1, "MELOUN", 120, true);
+        let row = score.chains[0].as_ref().unwrap();
+        assert_eq!(
+            (row.kind.as_str(), row.count, row.points),
+            ("MELOUN", 1, 120)
+        );
+        assert_eq!(score.score, 10);
+
+        chain_hit(&mut score, 2, "HRUSKA", 60, false);
+        let row = score.chains[0].as_ref().unwrap();
+        assert_eq!(
+            (row.kind.as_str(), row.count, row.points),
+            ("HRUSKA", 2, 60)
+        );
+        assert!(!score.chain_wild[0]);
+        assert!(score.chains[1].is_none());
+        assert_eq!(score.score, 20);
+    }
+
+    #[test]
+    fn configured_boost_rows_preserve_old_progress_and_use_real_kinds_after_expiry() {
+        let mut score = ComboScore::default();
+        score.set_chain_limit(5);
+        score.set_boost_rows([("MELOUN", 120), ("HROZNY", 100)]);
+        for id in 0..3 {
+            chain_hit(&mut score, id, "JABLKO", 50, false);
+        }
+        chain_hit(&mut score, 3, "SVESTKA", 30, false);
+        assert_eq!(
+            [score.chain_total_points(0), score.chain_total_points(1)],
+            [80, 10]
+        );
+
+        score.activate_cat_wild();
+        assert_eq!(score.chains[0].as_ref().unwrap().kind, "JABLKO");
+        assert_eq!(score.chains[1].as_ref().unwrap().kind, "SVESTKA");
+        chain_hit(&mut score, 4, "ZOLIK", 1, true);
+        assert_eq!(score.last_hit_gains(), [740, 220]);
+        assert_eq!(
+            [score.chain_total_points(0), score.chain_total_points(1)],
+            [820, 230]
+        );
+
+        score.advance_cat_wild(CAT_BOOST_SECONDS);
+        chain_hit(&mut score, 5, "MELOUN", 120, false);
+        assert_eq!(score.last_hit_gains(), [370, 0]);
+        assert!(score.chains[0].is_none());
+        assert_eq!(score.last_chain_total_points(), 1190);
+        assert_eq!(score.chain_total_points(1), 230);
+        chain_hit(&mut score, 6, "HROZNY", 100, false);
+        assert_eq!(score.last_hit_gains(), [0, 110]);
+        assert_eq!(score.chain_total_points(1), 340);
+        assert_eq!(score.score, 1530);
+    }
+
+    #[test]
+    fn fifth_wild_and_boost_close_without_duplicate_rewards() {
+        let mut score = ComboScore::default();
+        score.set_chain_limit(5);
+        for id in 0..4 {
+            chain_hit(&mut score, id, "A", 10, false);
+        }
+        chain_hit(&mut score, 4, "WILD", 120, true);
+        assert_eq!(score.score, 110);
+        assert!(score.chains.iter().all(Option::is_none));
+        score.activate_cat_wild();
+        for id in 5..12 {
+            chain_hit(&mut score, id, "B", 20, false);
+        }
+        assert_eq!(score.score, 110 + 7 * 2 * 60);
+        assert!(score.chains.iter().all(|c| c.as_ref().unwrap().count == 2));
+        assert_eq!(score.hit_chain(11), None);
     }
     #[test]
     fn combo_triples_require_consecutive_original_targets() {

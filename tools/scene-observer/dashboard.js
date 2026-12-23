@@ -56,6 +56,8 @@ function fullscreenState(){
     const label=active?'Ukončit celou obrazovku':'Celá obrazovka';
     fullscreenButton.title=label;fullscreenButton.setAttribute('aria-label',label);
     document.body.classList.toggle('observer-expanded',active);
+    // The camera is a same-origin iframe. Preserve its live layers and recorder.
+    frame.contentDocument?.body?.classList.toggle('observer-clean',active);
 }
 function closeExpanded(){stage.classList.remove('stage-expanded');fullscreenState();}
 fullscreenButton.onclick=async()=>{
@@ -66,7 +68,14 @@ fullscreenButton.onclick=async()=>{
     fullscreenState();
 };
 document.addEventListener('fullscreenchange',fullscreenState);
-document.addEventListener('keydown',event=>{if(event.key==='Escape')closeExpanded();});
+function exitPresentation(){
+    if(document.fullscreenElement===stage)void document.exitFullscreen();
+    else if(stage.classList.contains('stage-expanded'))closeExpanded();
+}
+function exitExpandedOnEscape(event){
+    if(event.key==='Escape')exitPresentation();
+}
+document.addEventListener('keydown',exitExpandedOnEscape);
 const wsUrl=new URL('/observer',location.href);wsUrl.protocol=location.protocol==='https:'?'wss:':'ws:';
 $('#demo').onclick=()=>{
     if(viewerOnly)return;
@@ -92,6 +101,14 @@ glowButton.onclick=()=>{
 };
 $('#compare').onclick=()=>{const view=new URL(frame.src);view.searchParams.set('camera','player');window.open(view,'apollo-observer-second','width=960,height=640');};
 frame.addEventListener('load',()=>{
+    fullscreenState();
+    const view=frame.contentDocument;
+    view?.addEventListener('keydown',exitExpandedOnEscape);
+    // The regular exit button is hidden during presentation.
+    view?.addEventListener('dblclick',exitPresentation);
+    view?.addEventListener('click',event=>{
+        if(event.pointerType==='touch' && stage.classList.contains('stage-expanded'))closeExpanded();
+    });
     frame.contentWindow.postMessage({type:'camera',camera:activeCamera},location.origin);
     frame.contentWindow.postMessage({type:'calibrated-floor',capture:floorCapture},location.origin);
     if(glowButton.getAttribute('aria-pressed')==='false')frame.contentWindow.postMessage({type:'glow',enabled:false},location.origin);

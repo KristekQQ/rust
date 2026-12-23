@@ -411,6 +411,8 @@ impl App {
         let preparation = Instant::now();
         app.renderer
             .prewarm_main_pipelines(format, wgpu::TextureFormat::Depth32Float, true);
+        app.renderer
+            .prewarm_masked_sprites(format, wgpu::TextureFormat::Depth32Float, true);
         log::info!(
             "Neon pipeline preparation: {:.2} ms",
             preparation.elapsed().as_secs_f64() * 1000.

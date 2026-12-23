@@ -2327,6 +2327,68 @@ impl GltfGpu {
         model.last_pose = Some(stamp);
         Ok(bytes)
     }
+    fn draw_variant(
+        &self,
+        key: PipelineKey,
+        d: &Draw,
+        material: &Material,
+        blend: bool,
+        instanced: bool,
+        translated: bool,
+    ) -> Variant {
+        Variant {
+            cheap_fragment: self.experiment == 1,
+            key,
+            texture_mask: material.texture_mask,
+            opaque_unclipped: material.alpha == AlphaMode::Opaque && !key.clipped && !key.shadow,
+            topology: d.topology,
+            strip_index_format: matches!(
+                d.topology,
+                wgpu::PrimitiveTopology::LineStrip | wgpu::PrimitiveTopology::TriangleStrip
+            )
+            .then_some(d.index_format),
+            blend,
+            double_sided: material.double_sided,
+            negative: d.negative,
+            skinned: d.skin.is_some(),
+            instanced,
+            translated,
+            compact_vertex: d.rigid,
+            omit_color: d.omit_color,
+        }
+    }
+
+    /// Prepare the first unbatched, alpha-tested sprite with both windings
+    /// just as the first visible frame would, without touching the draw queue.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn prewarm_sprites<'a>(
+        &mut self,
+        device: &wgpu::Device,
+        key: PipelineKey,
+        models: impl Iterator<Item = &'a GpuModel>,
+    ) {
+        for model in models {
+            for draw in &model.draws {
+                let material = &model.materials[draw.material];
+                if material.alpha == AlphaMode::Mask {
+                    let variant = self.draw_variant(key, draw, material, false, false, false);
+                    self.ensure_pipeline_pair(device, variant);
+                }
+            }
+        }
+    }
+
+    fn ensure_pipeline_pair(&mut self, device: &wgpu::Device, variant: Variant) {
+        self.ensure_pipeline(device, variant);
+        self.ensure_pipeline(
+            device,
+            Variant {
+                negative: !variant.negative,
+                ..variant
+            },
+        );
+    }
+
     fn ensure_pipeline(&mut self, device: &wgpu::Device, variant: Variant) {
         if self.pipelines.contains_key(&variant) {
             return;
@@ -3171,28 +3233,7 @@ impl GltfGpu {
             let d = &model.draws[first.draw];
             let material = &model.materials[d.material];
             let instanced = group.len() > 1;
-            let variant = Variant {
-                cheap_fragment: self.experiment == 1,
-                key,
-                texture_mask: material.texture_mask,
-                opaque_unclipped: material.alpha == AlphaMode::Opaque
-                    && !key.clipped
-                    && !key.shadow,
-                topology: d.topology,
-                strip_index_format: matches!(
-                    d.topology,
-                    wgpu::PrimitiveTopology::LineStrip | wgpu::PrimitiveTopology::TriangleStrip
-                )
-                .then_some(d.index_format),
-                blend,
-                double_sided: material.double_sided,
-                negative: d.negative,
-                skinned: d.skin.is_some(),
-                instanced,
-                translated,
-                compact_vertex: d.rigid,
-                omit_color: d.omit_color,
-            };
+            let variant = self.draw_variant(key, d, material, blend, instanced, translated);
             let mut stats = self.counters.get();
             if !instanced && d.uploaded_uniform.get() != d.last_uniform {
                 queue.write_buffer(&d.uniform, 0, as_bytes(&[d.last_uniform]));
@@ -3442,14 +3483,7 @@ impl GltfGpu {
                     stats.fine_prepared_rows_created += 1;
                 }
                 self.counters.set(stats);
-                self.ensure_pipeline(device, variant);
-                self.ensure_pipeline(
-                    device,
-                    Variant {
-                        negative: !variant.negative,
-                        ..variant
-                    },
-                );
+                self.ensure_pipeline_pair(device, variant);
                 stats = self.counters.get();
                 stages.switch(Some(4));
                 let row = Rc::new(PreparedDraw {

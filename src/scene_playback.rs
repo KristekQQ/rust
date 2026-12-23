@@ -37,6 +37,10 @@ pub(crate) struct ScenePlayback {
     lag_duration_ms: f64,
     was_starved: bool,
     corrections: BTreeMap<u32, PoseCorrection>,
+    exposure: Option<f64>,
+    collect_blades: bool,
+    blades: BTreeMap<u32, VecDeque<(f64, PlaybackPose)>>,
+    matched_blades: usize,
     error: Option<String>,
 }
 impl ScenePlayback {
@@ -56,6 +60,61 @@ struct PlaybackPose {
     rotation: Quat,
     position: Vec3,
 }
+// Only retain transforms of contact-enabled blades. Never rewind a publication,
+// reveal a future object or replay an event to align a hand with a camera image.
+fn tracked_blade(o: &SceneObject) -> bool {
+    o.blade_contact_response && !o.render_options.is_static && o.opacity > 0.
+}
+
+fn exposure_pose(p: &ScenePlayback, id: u32, source: &SceneObject) -> Option<PlaybackPose> {
+    let at = p.exposure?;
+    if (p.time? - at).abs() > 120. {
+        return None;
+    }
+    let history = p.blades.get(&id)?;
+    let &(mut from, mut a) = history.front()?;
+    if at < from {
+        return None;
+    }
+    if at == from {
+        return Some(a);
+    }
+    // A selected image may slightly lead the playback cursor. Look only at
+    // poses on the same continuous track, including not-yet-committed frames.
+    let upcoming = p.queue.iter().map(|next| {
+        let o = get(&next.frame.objects, id)?;
+        if next.locals.contains(&id)
+            || next.frame.new_triangles.contains_key(&id)
+            || next.frame.new_panels.contains_key(&id)
+            || !tracked_blade(o)
+            || o.mesh != source.mesh
+            || o.local_bounds != source.local_bounds
+        {
+            return None;
+        }
+        Some((next.time, pose(o)?))
+    });
+    for pair in history.iter().skip(1).copied().map(Some).chain(upcoming) {
+        let (to, b) = pair?;
+        if !(0.001..=120.).contains(&(to - from))
+            || (a.scale * b.scale).min_element() <= 0.
+            || a.position.distance(b.position) > p.max_distance
+        {
+            return None;
+        }
+        if at <= to {
+            let t = ((at - from) / (to - from)) as f32;
+            return Some(PlaybackPose {
+                position: a.position.lerp(b.position, t),
+                rotation: a.rotation.slerp(b.rotation, t),
+                scale: a.scale.lerp(b.scale, t),
+            });
+        }
+        (from, a) = (to, b);
+    }
+    None
+}
+
 fn pose(object: &SceneObject) -> Option<PlaybackPose> {
     let m = Mat4::from_cols_array_2d(&object.render_data.instance.model);
     if !m.is_finite() || m.determinant().abs() < 1e-10 {
@@ -187,6 +246,28 @@ fn write_pose(object: &mut SceneObject, source: &SceneObject, p: PlaybackPose) -
     true
 }
 impl SceneManager {
+    /// Keep sampling during a missed camera frame. Only reset history on loss
+    /// of tracking, camera changes or calibration/session boundaries.
+    pub fn set_blade_exposure(
+        &mut self,
+        time: Option<f64>,
+        keep_history: bool,
+    ) -> Result<(), String> {
+        if time.is_some_and(|t| !t.is_finite()) {
+            return Err("Invalid camera timestamp".into());
+        }
+        let p = &mut self.scene_playback;
+        p.exposure = time;
+        p.collect_blades = time.is_some() || keep_history;
+        if !p.collect_blades {
+            p.blades.clear();
+        }
+        if time.is_none() {
+            p.matched_blades = 0;
+        }
+        Ok(())
+    }
+
     /// Delay 0 resets the timeline; updating an enabled delay preserves its clock.
     pub fn set_scene_playback(
         &mut self,
@@ -251,6 +332,8 @@ impl SceneManager {
         if p.last_time.is_some_and(|t| sampled_at_ms - t > 1000.) {
             p.time = Some(p.time.unwrap().max(sampled_at_ms - p.delay));
             p.rebufferings += 1;
+            p.blades.clear();
+            p.exposure = None;
             // Explicit long-gap discontinuity: no pose error may bridge it.
             p.was_starved = false;
             p.corrections.clear();
@@ -270,7 +353,7 @@ impl SceneManager {
         let p = &self.scene_playback;
         serde_json::json!({"enabled":p.enabled(),"timeMs":p.time,"sequence":self.wire_state.sequence.to_string(),
             "extrapolating":p.time.zip(p.last_time).is_some_and(|(time,latest)|time>latest),
-            "queued":p.queue.len(),"bufferBytes":p.bytes,"underruns":p.underruns,"rebufferings":p.rebufferings,"error":p.error})
+            "matchedBlades":p.matched_blades,"queued":p.queue.len(),"bufferBytes":p.bytes,"underruns":p.underruns,"rebufferings":p.rebufferings,"error":p.error})
     }
     pub(crate) fn update_scene_playback(&mut self, dt: f32) {
         if !dt.is_finite() || dt <= 0. || self.scene_playback.error.is_some() {
@@ -320,6 +403,7 @@ impl SceneManager {
         } else {
             BTreeMap::new()
         };
+        p.matched_blades = 0;
         let mut crossed_breaks = BTreeSet::new();
         while p
             .queue
@@ -354,6 +438,29 @@ impl SceneManager {
                 p.error = Some(error);
                 break;
             }
+            if p.collect_blades {
+                p.blades.retain(|id, _| {
+                    !current.breaks.contains(id)
+                        && current.objects.get(id).is_some_and(tracked_blade)
+                });
+                for (&id, o) in &current.objects {
+                    if !tracked_blade(o) {
+                        continue;
+                    }
+                    let Some(sample) = pose(o) else {
+                        p.blades.remove(&id);
+                        continue;
+                    };
+                    let h = p.blades.entry(id).or_default();
+                    if h.back().is_some_and(|(t, _)| current.time - t > 120.) {
+                        h.clear();
+                    }
+                    if h.len() >= 16 {
+                        h.pop_front();
+                    }
+                    h.push_back((current.time, sample));
+                }
+            }
             p.previous = p.current.take();
             p.current = Some(current);
         }
@@ -386,7 +493,13 @@ impl SceneManager {
                     let may_extrapolate = future.is_none()
                         && current.eligible.contains(&id)
                         && !source.render_options.is_static;
-                    if !may_extrapolate
+                    let aligned = if tracked_blade(source) {
+                        exposure_pose(&p, id, source)
+                    } else {
+                        None
+                    };
+                    if aligned.is_none()
+                        && !may_extrapolate
                         && !p.corrections.contains_key(&id)
                         && !displayed.contains_key(&id)
                         && object.render_data.instance.model == source.render_data.instance.model
@@ -476,6 +589,11 @@ impl SceneManager {
                             Quat::IDENTITY.slerp(correction.rotation, weight) * result.rotation;
                         result.scale *= Vec3::ONE.lerp(correction.scale, weight);
                     }
+                    if let Some(aligned) = aligned {
+                        result = aligned;
+                        p.corrections.remove(&id);
+                        p.matched_blades += 1;
+                    }
                     if write_pose(object, source, result) {
                         changed = true;
                         static_changed |= object.render_options.is_static;
@@ -523,6 +641,85 @@ mod tests {
         let mut scene = SceneManager::default();
         scene.set_scene_playback(100., 80., 2.).unwrap();
         scene
+    }
+    #[test]
+    fn playback_camera_pins_only_blades_without_rewinding_gameplay() {
+        let mut source = SceneManager::default();
+        let left = source.add_cube(Vec3::ZERO);
+        let right = source.add_cube(Vec3::ZERO);
+        let other = source.add_cube(Vec3::ZERO);
+        for id in [left, right] {
+            source.objects.get_mut(&id).unwrap().blade_contact_response = true;
+        }
+        let mut publisher = WirePublisher::default();
+        let mut m = mirror();
+        for i in 0..=24 {
+            let t = i as f32 * 0.02;
+            source.set_object_transform(left, -Vec3::X * t, -Vec3::Y * t, Vec3::ONE);
+            source.set_object_position(other, Vec3::X * t);
+            let f = capture(&mut source, &mut publisher, right, t, t);
+            m.enqueue_scene_publication(&f, i as f64 * 20., &[])
+                .unwrap();
+        }
+        m.set_blade_exposure(Some(330.), false).unwrap();
+        m.update(0.47); // scene at 370 ms, camera at 330 ms
+        assert_eq!(m.scene_playback.blades[&left].len(), 16);
+        assert_eq!(m.scene_playback.matched_blades, 2);
+        assert_eq!(m.wire_publication_sequence(), 19);
+        assert!((x(&m, other) - 0.37).abs() < 1e-5);
+        assert!((x(&m, right) - 0.33).abs() < 1e-5);
+        assert!((x(&m, left) + 0.33).abs() < 1e-5);
+        assert!(
+            pose(&m.objects[&right])
+                .unwrap()
+                .rotation
+                .angle_between(Quat::from_rotation_y(0.33))
+                < 0.001
+        );
+        m.update(0.02);
+        assert!((x(&m, left) + 0.33).abs() < 1e-5);
+        assert!((x(&m, other) - 0.39).abs() < 1e-5);
+        m.set_blade_exposure(Some(435.), false).unwrap();
+        m.update(0.02); // use a queued bracket, keep events on the 410 ms cursor
+        assert_eq!(m.wire_publication_sequence(), 21);
+        assert!((x(&m, right) - 0.435).abs() < 1e-5);
+        assert!((x(&m, other) - 0.41).abs() < 1e-5);
+        m.set_blade_exposure(Some(492.), false).unwrap();
+        m.update(0.01); // no extrapolation past 480 ms
+        assert_eq!(m.scene_playback.matched_blades, 0);
+        assert!((x(&m, right) - 0.42).abs() < 1e-5);
+        m.set_blade_exposure(None, true).unwrap();
+        m.update(0.005);
+        assert_eq!(m.scene_playback.matched_blades, 0);
+        m.set_blade_exposure(Some(380.), false).unwrap();
+        m.update(0.001);
+        assert!((x(&m, right) - 0.38).abs() < 1e-5);
+        m.set_blade_exposure(None, false).unwrap();
+        m.update(0.01);
+        assert!(m.scene_playback.blades.is_empty());
+        assert!((x(&m, right) - 0.436).abs() < 1e-5);
+    }
+    #[test]
+    fn playback_camera_rejects_gaps_teleports_and_lost_tracking() {
+        let mut source = SceneManager::default();
+        let id = source.add_cube(Vec3::ZERO);
+        source.objects.get_mut(&id).unwrap().blade_contact_response = true;
+        let mut publisher = WirePublisher::default();
+        let mut m = mirror();
+        for (t, x) in [(0., 0.), (150., 0.15), (180., 4.), (200., 4.1), (220., 4.2)] {
+            if t == 200. {
+                source.objects.get_mut(&id).unwrap().blade_contact_response = false;
+            }
+            let f = capture(&mut source, &mut publisher, id, x, 0.);
+            m.enqueue_scene_publication(&f, t, &[]).unwrap();
+        }
+        assert!(m.set_blade_exposure(Some(f64::NAN), false).is_err());
+        for (at, dt) in [(95., 0.18), (165., 0.08), (175., 0.03), (195., 0.02)] {
+            m.set_blade_exposure(Some(at), false).unwrap();
+            m.update(dt);
+            assert_eq!(m.scene_playback.matched_blades, 0);
+        }
+        assert!(m.scene_playback.blades.is_empty());
     }
     #[test]
     fn playback_source_time_is_independent_of_arrival_and_render_partition() {
