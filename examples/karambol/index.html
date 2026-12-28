@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#081715">
+<title>Karambol VR · Hraj nebo sleduj AI</title>
+<meta name="description" content="Nasaď si brýle a hraj oběma rukama, nebo sleduj hru AI. Bot míří, vede tágo a snaží se bílou zasáhnout obě barevné koule.">
+<meta property="og:title" content="Karambol VR · Hraj nebo sleduj AI">
+<meta property="og:description" content="Jedna bílá, dva zásahy. Sleduj hru očima hráče nebo přepínej kamery.">
+<meta property="og:image" content="https://karambol-vr.apollo-games-6329.chatgpt.site/table.jpg">
+<link rel="icon" type="image/svg+xml" href="./mark.svg">
+<link rel="stylesheet" href="./club.css">
+</head>
+<body>
+<main>
+<canvas id="club" data-backend="webgpu" aria-label="Živá 3D simulace karambolu"></canvas>
+<video id="film" hidden playsinline muted loop preload="none" poster="./table.jpg" aria-label="Záznam hry bota z pohledu hráče"></video>
+<div id="load" role="status"><img src="./mark.svg" alt="" width="58" height="48"><span>Chystám stůl…</span></div>
+<header>
+<div class="brand"><img src="./mark.svg" alt="" width="42" height="40"><div>Karambol <b>VR</b><small id="phase">AI u stolu</small></div></div>
+<div class="right">
+<div id="score"><div>Body<strong id="points">0</strong></div><div>Strky<strong id="shots">0</strong></div></div>
+<button id="vr" aria-label="Hrát ve VR" title="Hrát ve VR" disabled><svg viewBox="0 0 28 24" aria-hidden="true"><path d="M5 5h18c1.7 0 2.4 1 2.7 2.6l.9 8c.2 1.8-1 3.4-3 3.4h-5c-2.5 0-2.4-3.1-4.6-3.1S11.9 19 9.4 19h-5c-2 0-3.2-1.6-3-3.4l.9-8C2.6 6 3.3 5 5 5Z"/><circle cx="8.3" cy="12" r="2.5"/><circle cx="19.7" cy="12" r="2.5"/></svg><span>Hrát ve VR</span></button>
+<button id="share" aria-label="Sdílet odkaz" title="Sdílet odkaz"><svg viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="18" cy="19" r="3"/><circle cx="5" cy="12" r="3"/><path d="M8 10.5l7-4M8 13.5l7 4"/></svg></button>
+</div>
+</header>
+<footer>
+<nav aria-label="Přehrávání">
+<button id="pause" aria-label="Pozastavit" title="Pauza (mezerník)"><svg viewBox="0 0 20 20" class="fill"><path d="M4 3h4v14H4zm8 0h4v14h-4z"/></svg></button>
+<button id="restart" title="Od začátku" aria-label="Od začátku"><svg viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2.4 7.3M3 5v6h6"/></svg></button>
+<button id="rate" title="Rychlost přehrávání">1×</button>
+</nav>
+<nav aria-label="Kamera" id="cameras">
+<button data-view="0" aria-pressed="true">Očima hráče</button>
+<button data-view="1" aria-pressed="false">Shora</button>
+<button data-view="2" aria-pressed="false">Z boku</button>
+<button data-view="3" aria-pressed="false">Od stolu</button>
+</nav>
+<nav aria-label="Nastavení">
+<button id="sound" aria-label="Zapnout zvuk" title="Zapnout zvuk"><svg viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3z"/><path id="waves" d="M16 9l6 6m0-6-6 6"/></svg></button>
+<button id="expand" aria-label="Celá obrazovka" title="Celá obrazovka"><svg viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg></button>
+</nav>
+</footer>
+<output hidden id="note"></output>
+<dialog id="guide" aria-labelledby="guide-title">
+<form method="dialog"><button aria-label="Zavřít" autofocus>×</button></form>
+<h2 id="guide-title">Hrát ve VR</h2>
+<p id="guide-text"></p>
+<p id="address"></p>
+<button id="send">Sdílet odkaz</button>
+<a id="compat" href="?backend=webgl" hidden>Přepnout na WebGL 2</a>
+</dialog>
+</main>
+<script type="module" src="./main.js"></script>
+</body></html>

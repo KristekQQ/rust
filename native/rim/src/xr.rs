@@ -56,7 +56,36 @@ pub enum CalibrationNotice {
     RoomUnavailable,
 }
 
+/// Tracked joint positions in the same reference space and predicted frame as
+/// the eyes. Missing tracking is never replaced with an old or identity pose.
+#[cfg(feature = "hand-tracking")]
+pub type FingerJoints = [Option<glam::Vec3>; xr::HAND_JOINT_COUNT];
+
+#[cfg(feature = "hand-tracking")]
+fn optical_joints(
+    world: &xr::Space,
+    tracker: &xr::HandTracker,
+    time: xr::Time,
+) -> Option<FingerJoints> {
+    let joints = world.locate_hand_joints(tracker, time).ok()??;
+    let valid = xr::SpaceLocationFlags::POSITION_VALID | xr::SpaceLocationFlags::POSITION_TRACKED;
+    let points = joints.map(|joint| {
+        let p = joint.pose.position;
+        let v = glam::Vec3::new(p.x, p.y, p.z);
+        (joint.location_flags.contains(valid) && v.is_finite()).then_some(v)
+    });
+    points[xr::HandJoint::PALM].map(|_| points)
+}
+
 pub trait HostApp {
+    #[cfg(feature = "hand-tracking")]
+    fn set_squeeze(&mut self, _values: [f32; 2]) {}
+    #[cfg(feature = "hand-tracking")]
+    fn wants_fingers(&self) -> bool {
+        false
+    }
+    #[cfg(feature = "hand-tracking")]
+    fn set_fingers(&mut self, _hands: [Option<FingerJoints>; 2]) {}
     fn measurement_setup(&self) -> Option<Setup> {
         None
     }
@@ -399,6 +428,8 @@ struct Controls {
     aim: xr::Action<xr::Posef>,
     stick: xr::Action<xr::Vector2f>,
     trigger: xr::Action<f32>,
+    #[cfg(feature = "hand-tracking")]
+    squeeze: xr::Action<f32>,
     haptic: xr::Action<xr::Haptic>,
     dash: xr::Action<bool>,
     info_toggle: xr::Action<bool>,
@@ -422,6 +453,8 @@ impl Controls {
         let aim = set.create_action::<xr::Posef>("aim", "Aim pose", &paths)?;
         let stick = set.create_action::<xr::Vector2f>("move", "Movement", &paths)?;
         let trigger = set.create_action::<f32>("trigger", "Trigger", &paths)?;
+        #[cfg(feature = "hand-tracking")]
+        let squeeze = set.create_action::<f32>("squeeze", "Hold equipment", &paths)?;
         let haptic = set.create_action::<xr::Haptic>("haptic", "Cut feedback", &paths)?;
         let dash = set.create_action::<bool>("dash", "Dash", &[])?;
         let info_toggle =
@@ -452,6 +485,11 @@ impl Controls {
             bindings.push(xr::Binding::new(
                 &haptic,
                 instance.string_to_path(&format!("/user/hand/{hand}/output/haptic"))?,
+            ));
+            #[cfg(feature = "hand-tracking")]
+            bindings.push(xr::Binding::new(
+                &squeeze,
+                instance.string_to_path(&format!("/user/hand/{hand}/input/squeeze/value"))?,
             ));
             for (action, suffix) in [
                 (0, "grip/pose"),
@@ -487,6 +525,8 @@ impl Controls {
             aim,
             stick,
             trigger,
+            #[cfg(feature = "hand-tracking")]
+            squeeze,
             haptic,
             dash,
             info_toggle,
@@ -572,6 +612,10 @@ pub fn run_with(
     }
     let mut extensions = xr::ExtensionSet::default();
     extensions.khr_vulkan_enable2 = true;
+    #[cfg(feature = "hand-tracking")]
+    {
+        extensions.ext_hand_tracking = available.ext_hand_tracking;
+    }
     extensions.fb_display_refresh_rate = available.fb_display_refresh_rate;
     extensions.fb_passthrough = available.fb_passthrough;
     extensions.ext_local_floor = available.ext_local_floor;
@@ -707,6 +751,31 @@ pub fn run_with(
     );
     let mut app = create(device.clone(), queue.clone(), format, read)?;
     let controls = Controls::new(&instance, &session, app.uses_calibration_controls())?;
+    #[cfg(feature = "hand-tracking")]
+    let trackers = if app.wants_fingers()
+        && extensions.ext_hand_tracking
+        && instance.supports_hand_tracking(system).unwrap_or(false)
+    {
+        match (
+            session.create_hand_tracker(xr::Hand::LEFT),
+            session.create_hand_tracker(xr::Hand::RIGHT),
+        ) {
+            (Ok(l), Ok(r)) => {
+                log::info!("OpenXR optical hand trackers ready");
+                Some([l, r])
+            }
+            (l, r) => {
+                log::warn!(
+                    "Hand trackers unavailable: {:?} {:?}; keeping controller input",
+                    l.err(),
+                    r.err()
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
     let room_view_supported = if extensions.fb_passthrough && app.uses_calibration_controls() {
         let max_layers = instance
             .system_properties(system)?
@@ -989,6 +1058,8 @@ pub fn run_with(
         let tracked_flags =
             xr::SpaceLocationFlags::POSITION_TRACKED | xr::SpaceLocationFlags::ORIENTATION_TRACKED;
         let mut tracked_right_aim = None;
+        #[cfg(feature = "hand-tracking")]
+        let mut grip_tracked = [false; 2];
         if focused {
             session.sync_actions(&[(&controls.set).into()])?;
             let toggle = controls.info_toggle.state(&session, xr::Path::NULL)?;
@@ -1005,6 +1076,10 @@ pub fn run_with(
                     let (matrix, flags) =
                         Controls::locate_with_flags(&controls.grips[i], &world, time)?;
                     *hand = matrix;
+                    #[cfg(feature = "hand-tracking")]
+                    {
+                        grip_tracked[i] = flags.contains(tracked_flags);
+                    }
                     if i == 1 && room_input && flags.contains(tracked_flags) {
                         calibration.tracked_right_grip = matrix;
                     }
@@ -1040,6 +1115,37 @@ pub fn run_with(
         }
         if let Some(m) = &mut measured {
             m.mark(1);
+        }
+        #[cfg(feature = "hand-tracking")]
+        if let Some(trackers) = &trackers {
+            let joints = if focused {
+                std::array::from_fn(|i| optical_joints(&world, &trackers[i], time))
+            } else {
+                [None; 2]
+            };
+            // Some runtimes keep a stale valid (but untracked) Touch grip
+            // after setting the controllers down. Never mix that with fingers.
+            if joints.iter().any(Option::is_some) && !grip_tracked[1] {
+                hands = [None; 2];
+                rays = [None; 2];
+            }
+            app.set_fingers(joints);
+        }
+        #[cfg(feature = "hand-tracking")]
+        {
+            let mut values = [0.; 2];
+            if focused {
+                for (i, value) in values.iter_mut().enumerate() {
+                    let state = controls.squeeze.state(&session, controls.paths[i])?;
+                    if state.is_active {
+                        *value = state.current_state;
+                        if *value > 0.3 && !grip_tracked[i] {
+                            hands[i] = None;
+                        }
+                    }
+                }
+            }
+            app.set_squeeze(values);
         }
         let update_scope = profiler::cpu_scope("xr.update");
         app.tick_xr_input(
