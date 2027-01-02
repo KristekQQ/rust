@@ -79,12 +79,6 @@ const suites = [
     {name:"rim-stress-xr",path:"tests/rim-gameplay.html?stress=32",status:"#result",xrReport:true,softwareTimeoutMs:600000},
     {name:"rim-spatial-batches-xr",path:"tests/rim-gameplay.html?stress=256",status:"#result",xrReport:true,softwareTimeoutMs:600000},
     {name:"rim-gameplay",path:"tests/rim-gameplay.html",status:"#result",xrReport:true,softwareTimeoutMs:600000},
-    {name:'thalassa',path:'examples/thalassa/?verify=1',status:'#result',pageScreenshot:true},
-    {name:'thalassa-attacks',path:'examples/thalassa-attacks/?verify=1',status:'#result',pageScreenshot:true},
-    {name:'thalassa-belfry',path:'examples/thalassa/?training=2&verify=1',status:'#result',pageScreenshot:true},
-    {name:'thalassa-training',path:'examples/thalassa/?training=1&verify=1',status:'#result',pageScreenshot:true},
-    {name:'thalassa-attacks-xr',path:'tests/thalassa-attacks-xr.html?actor=amber&map=cathedral&duel=brood&hunters=4&from=2',status:'#result',xrReport:true},
-    {name:'thalassa-xr',path:'tests/thalassa-xr.html',status:'#result',backends:['webgl'],xrReport:true},
     {name:'rim',path:'examples/rim/?verify=1',status:'#result',button:'#verify',softwareTimeoutMs:600000},
     { name: 'shadow-cache', path: 'tests/shadow-cache.html', status: '#result' },
     { name: 'gltf-material-cache', path: 'tests/gltf-material-cache.html', status: '#result', softwareTimeoutMs:300000 },
@@ -137,6 +131,14 @@ const suites = [
     { name: 'postprocessing', path: 'examples/postprocessing/', status: '#ui [role="status"]', button: '#verify' },
     { name: 'fox-control', path: 'examples/fox-control/', status: '#status', interaction: 'fox' },
     { name: 'culling', path: 'examples/culling/', interaction: 'culling' },
+    // Append these suites to keep the existing WebGL shards stable.
+    // SwiftShader renders the complete patrol, pose readbacks and duels on the CPU.
+    {name:'thalassa',path:'examples/thalassa/?verify=1',status:'#result',pageScreenshot:true,softwareTimeoutMs:1200000},
+    {name:'thalassa-attacks',path:'examples/thalassa-attacks/?verify=1',status:'#result',pageScreenshot:true,softwareTimeoutMs:1500000},
+    {name:'thalassa-belfry',path:'examples/thalassa/?training=2&verify=1',status:'#result',pageScreenshot:true,softwareTimeoutMs:900000},
+    {name:'thalassa-training',path:'examples/thalassa/?training=1&verify=1',status:'#result',pageScreenshot:true,softwareTimeoutMs:600000},
+    {name:'thalassa-attacks-xr',path:'tests/thalassa-attacks-xr.html?actor=amber&map=cathedral&duel=brood&hunters=4&from=2',status:'#result',xrReport:true,softwareTimeoutMs:300000},
+    {name:'thalassa-xr',path:'tests/thalassa-xr.html',status:'#result',backends:['webgl'],xrReport:true,softwareTimeoutMs:300000},
 ];
 let xrSlow = false, arenaLegacyStress = false, productionRoot = null;
 let shard = null, timeoutExplicit = false;
