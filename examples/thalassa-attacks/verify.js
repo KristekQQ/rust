@@ -1,4 +1,4 @@
-import {capturePixels,assertChanged,assertForeground} from '../../tests/pixels.js';
+import {captureNextFrame,capturePixels,assertChanged,assertForeground} from '../../tests/pixels.js';
 
 /** Follow consecutive hits in one live round with the spectator controls visible.
  * @param {HTMLCanvasElement} canvas @param {import('../../js/engine.d.ts').Engine} engine
@@ -176,16 +176,21 @@ export async function verifyAttacks(canvas,engine,moves,select,jump,actor,effect
         }else if(s.lettering||s.quip||s.retort)throw Error('Missing comic cue '+label);
         proof.push({label,png:source.toDataURL('image/png')});
     };
+    // The catalog is preloaded before verification. select() and jump() sample
+    // the paused skeleton synchronously, with the engine's RAF already queued.
+    // Wait for the normal settling path if an equipment request is still open.
+    const change=document.getElementById('change');
+    const capturePose=()=>change?.hidden?captureNextFrame(canvas):capturePixels(canvas);
     for(const id of ['warden','hunter','porcelain','mukade']){
         actor.value=id;actor.dispatchEvent(new Event('change'));
         for(const [index,move] of moves.entries()){
             select(index,0);
-            const rest=await capturePixels(canvas);
+            const rest=await capturePose();
             assertForeground(rest,id+' '+move.id);
             const hit=move.clip.strikes[0];
             for(const [stage,t] of [hit.start,hit.at+(hit.kind==='ward'||hit.kind==='heal'?.44:.125)].entries()){
                 jump(t);
-                const strike=await capturePixels(canvas);
+                const strike=await capturePose();
                 assertChanged(rest,strike,id+' '+move.id,2000);
                 if(stage===1&&(hit.kind==='heal'||hit.kind==='ward')){
                     const expected=hit.kind==='heal'?'840':'400';
@@ -280,7 +285,7 @@ export async function verifyAttacks(canvas,engine,moves,select,jump,actor,effect
         const frames=[0,strike.start,(strike.start+strike.at)/2,strike.at,strike.at,strike.end];
         for(const [col,t] of frames.entries()){
             orbit(col===4?1.13:-.82);jump(t);
-            const rendered=await capturePixels(canvas);
+            const rendered=await capturePose();
             src.putImageData(rendered,0,0);
             const crop=canvas.height;
             ctx.drawImage(source,canvas.width*.585-crop/2,0,crop,crop,col*238,i*238,238,238);
@@ -295,7 +300,7 @@ export async function verifyAttacks(canvas,engine,moves,select,jump,actor,effect
         const frames=[0,strike.start,strike.at,strike.at,strike.end,move.clip.strikes.at(-1)?.at??strike.end];
         for(const [col,t] of frames.entries()){
             orbit(col===3?1.18:-.53);jump(t);
-            const rendered=await capturePixels(canvas);
+            const rendered=await capturePose();
             src.putImageData(rendered,0,0);
             const crop=canvas.height*1.12;
             ctx.drawImage(source,canvas.width*.585-crop/2,0,crop,canvas.height,col*238,i*238,238,238);

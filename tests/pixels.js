@@ -2,6 +2,16 @@
 /** @param {HTMLCanvasElement} canvas @returns {Promise<ImageData>} */
 export async function capturePixels(canvas) {
     for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame);
+    return captureNextFrame(canvas);
+}
+
+/**
+ * For an already queued render of a synchronously selected, static pose.
+ * Keep capturePixels for live animation, asset changes and settling effects.
+ * @param {HTMLCanvasElement} canvas
+ * @returns {Promise<ImageData>}
+ */
+export function captureNextFrame(canvas) {
     return new Promise((resolve, reject) => requestAnimationFrame(() => {
         try {
         const copy = document.createElement('canvas');
