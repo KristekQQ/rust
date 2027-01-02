@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 310" width="540" height="310">
+  <title>Kde je sakra boss?!</title>
+  <filter id="ink" color-interpolation-filters="sRGB">
+    <feComponentTransfer>
+      <feFuncR type="discrete" tableValues="0 1"/>
+      <feFuncG type="discrete" tableValues="0 1"/>
+      <feFuncB type="discrete" tableValues="0 1"/>
+      <feFuncA type="discrete" tableValues="0 1"/>
+    </feComponentTransfer>
+  </filter>
+  <style>#right:target + g > g > path:first-child{transform:translate(540px,0) scale(-1,1)}</style>
+  <g id="right"/>
+  <g filter="url(#ink)">
+  <g transform="rotate(-5 270 138)" fill="#fff" stroke="#000" stroke-linejoin="round">
+    <path stroke-width="14" d="M49 75Q98 8 265 13Q474 14 512 99Q545 170 436 213L512 293L372 233Q118 267 37 165Q1 120 49 75Z"/>
+    <path stroke-width="3" fill="none" d="M13 136 Q-1 67 127 26 M55 195 Q122 251 280 245 M368 20 Q470 24 513 90"/>
+    <g fill="#000" stroke="none" font-family="Arial Black, Helvetica Neue, Arial, sans-serif" font-weight="900" font-style="italic" text-anchor="middle">
+      <text x="265" y="101" font-size="53" textLength="390" lengthAdjust="spacingAndGlyphs">KDE JE SAKRA</text>
+      <text x="265" y="194" font-size="88" textLength="320" lengthAdjust="spacingAndGlyphs">BOSS?!</text>
+    </g>
+    <path stroke="none" fill="#000" d="M50 130L82 140 78 146Z M451 136L488 116 466 136Z M453 152L483 152 462 160Z M64 174L85 154 82 164Z"/>
+  </g>
+  </g>
+</svg>

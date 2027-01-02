@@ -9,6 +9,9 @@ use crate::input::camera::CameraController;
 use crate::input::{keyboard, mouse};
 use crate::render::state::State;
 
+#[path = "web_rim_xr.rs"]
+mod web_rim_xr;
+
 type ImportedResources = (Vec<Vec<u8>>, Vec<Vec<u8>>);
 type AnimationFrameCallback = Rc<RefCell<Option<Closure<dyn FnMut()>>>>;
 
@@ -19,6 +22,7 @@ thread_local! {
     static STARTING: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     static GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static RIM: RefCell<Option<crate::rim_game::Game>> = const { RefCell::new(None) };
+    static TRACKED_RIM: RefCell<Option<web_rim_xr::TrackedEncounter>> = const { RefCell::new(None) };
     static MELEE: RefCell<Option<crate::melee_encounter::Encounter>> = const { RefCell::new(None) };
     static MELEE_TRACKING_DT: std::cell::Cell<f32> = const { std::cell::Cell::new(0.) };
     static MELEE_DT: std::cell::Cell<f32> = const { std::cell::Cell::new(0.) };
@@ -49,6 +53,7 @@ impl Drop for Runtime {
 pub fn dispose() {
     SCENE_AUTHORING.with(|paused| paused.set(false));
     RIM.with(|slot| slot.borrow_mut().take());
+    TRACKED_RIM.with(|slot| slot.borrow_mut().take());
     MELEE.with(|slot| slot.borrow_mut().take());
     crate::render::profiler::reset();
     XR_ACTIVE.with(|active| active.set(false));
@@ -913,6 +918,7 @@ pub fn renderer_backend() -> String {
 // The XR session and equipment bindings retain their established lifecycle.
 fn reset_scene_gameplay(scene: &mut crate::scene::SceneManager) {
     RIM.with(|slot| slot.borrow_mut().take());
+    TRACKED_RIM.with(|slot| slot.borrow_mut().take());
     MELEE.with(|slot| slot.borrow_mut().take());
     XR_PLAYER.with(|player| {
         let mut player = player.borrow_mut();
@@ -928,6 +934,7 @@ pub fn clear_all() {
         if let Some(state) = state.borrow().as_ref() {
             let mut state = state.borrow_mut();
             reset_scene_gameplay(&mut state.scene);
+            state.desktop_overlay = None;
             state.scene.clear();
             state.clear_glow_caches();
         }
@@ -1355,6 +1362,7 @@ pub fn clear_scene() {
         if let Some(st) = &*s.borrow() {
             let mut state = st.borrow_mut();
             reset_scene_gameplay(&mut state.scene);
+            state.desktop_overlay = None;
             state.clear_combo_display();
             state.scene.clear_scene();
             state.clear_glow_caches();
@@ -2403,6 +2411,108 @@ fn ack_rim_cut_uploads(state: &State) {
         }
     });
 }
+fn set_rim_physics_transport(active: bool) {
+    crate::rim_movement::physics::WEB_ACTIVE.with(|flag| flag.set(active));
+    RIM.with(|slot| {
+        if let Some(game) = slot.borrow_mut().as_mut() {
+            game.reset_physics_transport();
+        }
+    });
+}
+#[wasm_bindgen]
+pub fn rim_physics_start() {
+    set_rim_physics_transport(true);
+}
+#[wasm_bindgen]
+pub fn rim_physics_stop() {
+    set_rim_physics_transport(false);
+}
+#[wasm_bindgen]
+pub fn rim_physics_take() -> Vec<u8> {
+    RIM.with(|slot| {
+        slot.borrow_mut()
+            .as_mut()
+            .map(|game| game.take_physics_job())
+            .unwrap_or_default()
+    })
+}
+#[wasm_bindgen]
+pub fn rim_physics_accept(bytes: &[u8]) -> Result<(), JsValue> {
+    RIM.with(|slot| {
+        if let Some(game) = slot.borrow_mut().as_mut() {
+            game.accept_physics_job(bytes)
+                .map_err(|e| JsValue::from_str(&e))?;
+        }
+        Ok(())
+    })
+}
+#[wasm_bindgen]
+pub fn rim_physics_solve(bytes: &[u8]) -> Result<Vec<u8>, JsValue> {
+    crate::rim_movement::physics::solve(bytes).map_err(|e| JsValue::from_str(&e))
+}
+fn reset_tracked_rim(scene: &mut crate::scene::SceneManager) {
+    TRACKED_RIM.with(|tracked| {
+        RIM.with(|game| {
+            if let Some((tracked, game)) = tracked
+                .borrow_mut()
+                .as_mut()
+                .zip(game.borrow_mut().as_mut())
+            {
+                tracked.reset_tracking(scene, game);
+            }
+        });
+    });
+}
+
+#[wasm_bindgen]
+pub fn rim_tracked_xr_enabled() -> bool {
+    TRACKED_RIM.with(|slot| slot.borrow().is_some())
+}
+
+/// The five poses are in platform tracking space. Empty slices indicate loss.
+#[wasm_bindgen]
+pub fn rim_update_tracked_xr(
+    head: &[f32],
+    left_grip: &[f32],
+    right_grip: &[f32],
+    left_ray: &[f32],
+    right_ray: &[f32],
+    controls: &[f32],
+    dt: f32,
+) -> Result<(), JsValue> {
+    if !XR_ACTIVE.with(|flag| flag.get()) || !dt.is_finite() || dt < 0. {
+        return Err(JsValue::from_str("Invalid tracked XR frame"));
+    }
+    let controls = controls
+        .try_into()
+        .map_err(|_| JsValue::from_str("Invalid tracked XR controls"))?;
+    cutting_command(|scene| {
+        TRACKED_RIM.with(|tracked| {
+            RIM.with(|game| {
+                XR_PLAYER.with(|player| {
+                    if let Some((tracked, game)) = tracked
+                        .borrow_mut()
+                        .as_mut()
+                        .zip(game.borrow_mut().as_mut())
+                    {
+                        tracked.sample(
+                            scene,
+                            &mut player.borrow_mut(),
+                            game,
+                            head,
+                            [left_grip, right_grip],
+                            [left_ray, right_ray],
+                            controls,
+                            dt,
+                        )?;
+                    }
+                    Ok(())
+                })
+            })
+        })
+    })
+}
+
 /// Raw platform input; Aurelia owns movement and simulation time.
 #[wasm_bindgen]
 pub fn rim_update_xr(
@@ -2414,6 +2524,9 @@ pub fn rim_update_xr(
 ) -> Result<(), JsValue> {
     if !XR_ACTIVE.with(|active| active.get()) || !dt.is_finite() || dt < 0.0 {
         return Err(JsValue::from_str("Invalid XR frame"));
+    }
+    if rim_tracked_xr_enabled() {
+        return Ok(());
     }
     let pose = |matrix: &[f32]| {
         <&[f32; 16]>::try_from(matrix)
@@ -2526,6 +2639,7 @@ pub fn xr_configure_locomotion(input: &str) -> Result<(), JsValue> {
 #[wasm_bindgen]
 pub fn xr_cancel_locomotion() -> Result<(), JsValue> {
     cutting_command(|scene| {
+        reset_tracked_rim(scene);
         XR_PLAYER.with(|player| {
             let mut player = player.borrow_mut();
             player.locomotion.cancel();
@@ -2546,6 +2660,9 @@ pub fn xr_update_locomotion(
 ) -> Result<(), JsValue> {
     if !XR_ACTIVE.with(|a| a.get()) {
         return Err(JsValue::from_str("XR is not presenting"));
+    }
+    if rim_tracked_xr_enabled() {
+        return Ok(());
     }
     let pose = |m: &[f32]| {
         <&[f32; 16]>::try_from(m)
@@ -3006,6 +3123,7 @@ pub fn xr_set_presenting(active: bool) -> Result<(), JsValue> {
         if !active {
             let mut state = state.borrow_mut();
             state.release_xr_gl();
+            reset_tracked_rim(&mut state.scene);
             XR_PLAYER.with(|player| {
                 let mut player = player.borrow_mut();
                 player.reset_tracking(&mut state.scene);
@@ -3482,22 +3600,287 @@ pub fn table_tennis_state() -> String {
     })
 }
 
+enum SpectatorDuel {
+    Giant(Box<crate::attack::duel::Duel>),
+    Colony(Box<crate::attack::duel::colony::Colony>),
+}
+impl SpectatorDuel {
+    fn spectator_frame(&self) -> crate::attack::duel::SpectatorFrame {
+        match self {
+            Self::Giant(d) => d.spectator_frame(),
+            Self::Colony(d) => d.spectator_frame(),
+        }
+    }
+}
+
+#[wasm_bindgen]
+pub struct AttackDuel {
+    duel: SpectatorDuel,
+    frame: Rc<std::cell::Cell<crate::attack::duel::SpectatorFrame>>,
+    overlay: Rc<crate::render::state::DesktopOverlay>,
+    owner: std::rc::Weak<RefCell<State>>,
+}
+
+impl Drop for AttackDuel {
+    fn drop(&mut self) {
+        let Some(owner) = self.owner.upgrade() else {
+            return;
+        };
+        let Ok(mut engine) = owner.try_borrow_mut() else {
+            return;
+        };
+        // A newer duel may already own the same actors when JS releases an old handle.
+        if engine
+            .desktop_overlay
+            .as_ref()
+            .is_some_and(|active| std::ptr::eq(active.as_ptr(), Rc::as_ptr(&self.overlay)))
+        {
+            match &mut self.duel {
+                SpectatorDuel::Giant(d) => {
+                    d.clear_city(&mut engine.scene);
+                    d.set_hunter_colors(&mut engine.scene, None);
+                }
+                SpectatorDuel::Colony(d) => d.clear(&mut engine.scene),
+            }
+            engine.desktop_overlay = None;
+        }
+    }
+}
+
+#[wasm_bindgen]
+impl AttackDuel {
+    pub fn set_hit_effects(&mut self, hunter: bool, boss: bool) -> Result<(), JsValue> {
+        cutting_command(|scene| {
+            match &mut self.duel {
+                SpectatorDuel::Giant(d) => d.set_hit_effects(scene, hunter, boss),
+                SpectatorDuel::Colony(d) => d.set_hit_effects(hunter, boss),
+            }
+            Ok(())
+        })?;
+        self.frame.set(self.duel.spectator_frame());
+        Ok(())
+    }
+
+    pub fn debug_shapes(
+        &self,
+        mask: u32,
+        width: f32,
+        height: f32,
+        x: f32,
+        y: f32,
+    ) -> Result<String, JsValue> {
+        STATE.with(|slot| {
+            let state = slot.borrow();
+            let engine = state
+                .as_ref()
+                .ok_or_else(|| JsValue::from_str("Engine unavailable"))?
+                .borrow();
+            let vp = engine.debug_projection();
+            Ok(match &self.duel {
+                SpectatorDuel::Giant(d) => d.debug_shapes(vp, width, height, mask, [x, y]),
+                SpectatorDuel::Colony(d) => d.debug_shapes(vp, width, height, mask),
+            })
+        })
+    }
+    pub fn step(&mut self, seconds: f32) -> Result<String, JsValue> {
+        let result = cutting_command(|scene| match &mut self.duel {
+            SpectatorDuel::Giant(d) => d.step(scene, seconds),
+            SpectatorDuel::Colony(d) => d.step(scene, seconds),
+        })?;
+        self.frame.set(self.duel.spectator_frame());
+        Ok(result)
+    }
+    pub fn play_frame(&mut self, seconds: f32, rate: f32) -> Result<String, JsValue> {
+        let result = cutting_command(|scene| match &mut self.duel {
+            SpectatorDuel::Giant(d) => d.play_frame(scene, seconds, rate),
+            SpectatorDuel::Colony(d) => {
+                if !(0. ..=1.).contains(&rate) {
+                    return Err("Invalid playback rate".into());
+                }
+                d.step(scene, seconds * rate)
+            }
+        })?;
+        self.frame.set(self.duel.spectator_frame());
+        Ok(result)
+    }
+}
+#[wasm_bindgen]
+pub fn bind_attack_duel(input: &str) -> Result<AttackDuel, JsValue> {
+    let setup: crate::attack::duel::Setup =
+        serde_json::from_str(input).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let blades = setup.blades;
+    let partners = setup
+        .partners
+        .iter()
+        .map(|actor| actor.blades)
+        .collect::<Vec<_>>();
+    bind_spectator(blades, &partners, |scene| {
+        crate::attack::duel::Duel::bind(scene, setup).map(|d| SpectatorDuel::Giant(Box::new(d)))
+    })
+}
+
+#[wasm_bindgen]
+pub fn bind_colony_duel(input: &str) -> Result<AttackDuel, JsValue> {
+    let setup: crate::attack::duel::colony::ColonySetup =
+        serde_json::from_str(input).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let Some((lead, rest)) = setup.hunters.split_first() else {
+        return Err(JsValue::from_str("Missing colony hunter"));
+    };
+    let partners = rest.iter().map(|actor| actor.blades).collect::<Vec<_>>();
+    bind_spectator(lead.blades, &partners, |scene| {
+        crate::attack::duel::colony::Colony::bind(scene, setup)
+            .map(|d| SpectatorDuel::Colony(Box::new(d)))
+    })
+}
+
+fn bind_spectator(
+    blades: [u32; 2],
+    partners: &[[u32; 2]],
+    bind: impl FnOnce(&mut crate::scene::SceneManager) -> Result<SpectatorDuel, String>,
+) -> Result<AttackDuel, JsValue> {
+    STATE.with(|slot| {
+        let state = slot.borrow();
+        let engine = state
+            .as_ref()
+            .ok_or_else(|| JsValue::from_str("Engine není inicializován"))?;
+        let owner = Rc::downgrade(engine);
+        let mut engine = engine.borrow_mut();
+        let frame = Rc::new(std::cell::Cell::default());
+        let overlay = engine
+            .prepare_blade_overlay(blades, partners, frame.clone())
+            .map_err(|e| JsValue::from_str(&e))?;
+        let duel = bind(&mut engine.scene).map_err(|e| JsValue::from_str(&e))?;
+        frame.set(duel.spectator_frame());
+        engine.desktop_overlay = Some(Rc::downgrade(&overlay));
+        Ok(AttackDuel {
+            duel,
+            frame,
+            overlay,
+            owner,
+        })
+    })
+}
+
+/// One explicit player per actor. No autonomous animation clock or JS bone state.
+#[wasm_bindgen]
+pub struct AttackPlayer {
+    attack: crate::attack::Attack,
+    initial: crate::attack::Vitals,
+}
+
+#[wasm_bindgen]
+impl AttackPlayer {
+    pub fn rebind(
+        &mut self,
+        actor: u32,
+        effect: Option<u32>,
+        profile: &str,
+    ) -> Result<(), JsValue> {
+        let mut next = bind_attack(actor, effect, profile)?;
+        next.attack.inherit_motion(&mut self.attack);
+        *self = next;
+        Ok(())
+    }
+    pub fn sample(
+        &mut self,
+        time: f32,
+        clock: Option<f32>,
+        portrait: Option<bool>,
+        seed: Option<u32>,
+    ) -> Result<(), JsValue> {
+        cutting_command(|scene| {
+            self.attack.preview(
+                scene,
+                time,
+                clock.unwrap_or(time),
+                portrait.unwrap_or(false),
+                seed.unwrap_or(17),
+            )
+        })
+    }
+    pub fn hit_points(&self, time: f32) -> u32 {
+        self.attack.preview_vitals(self.initial, time).hp
+    }
+    pub fn barrier(&self, time: f32) -> u32 {
+        self.attack.preview_vitals(self.initial, time).shield
+    }
+}
+
+#[wasm_bindgen]
+pub fn bind_attack(
+    actor: u32,
+    effect: Option<u32>,
+    profile: &str,
+) -> Result<AttackPlayer, JsValue> {
+    #[derive(serde::Deserialize)]
+    struct Definition {
+        weapon: crate::attack::Weapon,
+        #[serde(rename = "weaponModel")]
+        weapon_model: Option<u32>,
+        clip: crate::attack::Clip,
+        #[serde(default)]
+        initial: crate::attack::Vitals,
+    }
+    let def: Definition =
+        serde_json::from_str(profile).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    cutting_command(|scene| {
+        let attack = crate::attack::Attack::bind_with_weapon_model(
+            scene,
+            actor,
+            def.weapon,
+            def.clip,
+            effect,
+            def.weapon_model,
+        )?;
+        Ok(AttackPlayer {
+            attack,
+            initial: def.initial,
+        })
+    })
+}
+
 // Explicit Aurelia scene configuration and input; never spawns a runtime scene.
 #[wasm_bindgen]
 pub fn configure_rim(input: &str) -> Result<(), JsValue> {
     let config: Option<crate::rim_game::Config> =
         serde_json::from_str(input).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    cutting_command(|scene| {
-        let game = config
+    let tracked = config
+        .as_ref()
+        .and_then(|c| c.duel.as_ref())
+        .is_some_and(|setup| setup.porcelain.is_some() || setup.amber.is_some());
+    STATE.with(|slot| {
+        let state = slot.borrow();
+        let mut state = state
+            .as_ref()
+            .ok_or_else(|| JsValue::from_str("Engine unavailable"))?
+            .borrow_mut();
+        let encounter = config
+            .as_ref()
+            .filter(|_| tracked)
+            .map(|c| web_rim_xr::TrackedEncounter::new(input.to_owned(), &state, c.swords))
+            .transpose()
+            .map_err(|e| JsValue::from_str(&e))?;
+        let scene = &mut state.scene;
+        let mut game = config
             .map(|c| crate::rim_game::Game::new(c, scene))
-            .transpose()?;
+            .transpose()
+            .map_err(|e| JsValue::from_str(&e))?;
+        reset_tracked_rim(scene);
         RIM.with(|slot| {
             let mut slot = slot.borrow_mut();
             if let Some(old) = slot.as_mut() {
                 old.teardown(scene);
             }
+            if tracked && XR_ACTIVE.with(|flag| flag.get()) {
+                if let Some(game) = game.as_mut() {
+                    game.set_xr(true);
+                }
+                XR_PLAYER.with(|player| player.borrow_mut().reset_tracking(scene));
+            }
             *slot = game;
         });
+        state.xr_overlay = encounter.as_ref().map(|t| Rc::downgrade(&t.overlay));
+        TRACKED_RIM.with(|slot| *slot.borrow_mut() = encounter);
         Ok(())
     })
 }
@@ -3561,6 +3944,9 @@ pub fn rim_split_geometry(bytes: &[u8]) -> Result<Vec<u8>, JsValue> {
 }
 #[wasm_bindgen]
 pub fn rim_xr_buttons(aim: bool, dash: bool) {
+    if rim_tracked_xr_enabled() {
+        return;
+    }
     RIM.with(|slot| {
         if let Some(g) = slot.borrow_mut().as_mut() {
             g.xr_buttons(aim, dash);
@@ -3569,7 +3955,7 @@ pub fn rim_xr_buttons(aim: bool, dash: bool) {
 }
 /// Called after current platform hand/head poses and before either eye is drawn.
 #[wasm_bindgen]
-pub fn xr_prepare_gameplay() {
+pub fn xr_prepare_gameplay() -> Result<(), JsValue> {
     STATE.with(|slot| {
         if let Some(state) = slot.borrow().as_ref() {
             let mut state = state.borrow_mut();
@@ -3599,16 +3985,30 @@ pub fn xr_prepare_gameplay() {
             RIM.with(|slot| {
                 if let Some(g) = slot.borrow_mut().as_mut() {
                     XR_PLAYER.with(|player| {
-                        let p = player.borrow();
-                        g.tick(
-                            &mut state.scene,
-                            RIM_REAL_DT.with(|d| d.get()),
-                            p.head().map(|p| p.matrix),
-                            [p.hand(0).map(|p| p.matrix), p.hand(1).map(|p| p.matrix)],
-                        );
-                    });
+                        let dt = RIM_REAL_DT.with(|d| d.get());
+                        let mut player = player.borrow_mut();
+                        TRACKED_RIM.with(|tracked| {
+                            if let Some(tracked) = tracked.borrow_mut().as_mut() {
+                                tracked.tick(&mut state.scene, &mut player, g, dt)
+                            } else {
+                                g.tick(
+                                    &mut state.scene,
+                                    dt,
+                                    player.head().map(|p| p.matrix),
+                                    [
+                                        player.hand(0).map(|p| p.matrix),
+                                        player.hand(1).map(|p| p.matrix),
+                                    ],
+                                );
+                                Ok(())
+                            }
+                        })
+                    })?;
                 }
-            });
+                Ok::<_, String>(())
+            })
+            .map_err(|error| JsValue::from_str(&error))?;
         }
+        Ok(())
     })
 }

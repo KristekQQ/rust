@@ -337,6 +337,14 @@ fn sample_mr(uv:vec2<f32>)->vec4<f32> { return textureSample(mr_map,mr_sampler,u
 fn sample_normal(uv:vec2<f32>)->vec4<f32> { return textureSample(normal_map,normal_sampler,uv); }
 fn sample_ao(uv:vec2<f32>)->vec4<f32> { return textureSample(ao_map,ao_sampler,uv); }
 fn sample_emissive(uv:vec2<f32>)->vec4<f32> { return textureSample(emissive_map,emissive_sampler,uv); }
+// Replace red textile pigment in linear space. Keep dark folds, neutral
+// edging and warm metal from the same mip-filtered base sample.
+fn dye_red(t:vec4<f32>)->vec4<f32> {
+    let chroma=t.r-max(t.g*2.35,t.b*1.12);
+    let coverage=smoothstep(0.04,0.44,chroma/max(t.r,0.002));
+    let dyed=material.emissive.rgb*(t.r*1.65+sqrt(t.r)*0.46)+vec3(min(t.g,t.b));
+    return vec4(mix(t.rgb,dyed,coverage),t.a);
+}
 fn base_color(v:Output)->vec4<f32> { let t=sample_base(v.uv0,v.sprite_frame,v.sprite_mirror,v.sprite_region); return t*material.base*v.color; }
 fn alpha_test(alpha:f32) { if(material.extra.y==1.0 && alpha<material.extra.x) { discard; } }
 // Only the opaque, unclipped color variant omits this call. Shadow alpha tests

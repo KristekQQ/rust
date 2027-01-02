@@ -7,6 +7,38 @@ use super::{
 use crate::visibility::RenderPassKind;
 use glam::{Mat4, Vec3};
 use wgpu::util::DeviceExt;
+
+#[cfg(all(feature = "quest-shadow-mask", not(target_arch = "wasm32")))]
+#[path = "quest_shadow_mask.rs"]
+pub(super) mod quest_shadow_mask;
+#[cfg(all(feature = "quest-shadow-mask", not(target_arch = "wasm32")))]
+use quest_shadow_mask::{ShadowRows, FULL_SHADOW_MASK};
+
+#[cfg(all(feature = "quest-shadow-mask", not(target_arch = "wasm32")))]
+pub(super) fn specialize_quest_shadows(source: &mut String) {
+    let fields = "shadow_layers:vec4<u32>,";
+    let offset = source.find(fields).expect("glTF effects uniform fields") + fields.len();
+    source.insert_str(offset, "\n    dynamic_shadow_mask:array<vec4<u32>,8>,");
+
+    let filter = "fn filter_shadow_0(uv:vec2<f32>,depth:f32,texel:vec2<f32>,layers:u32)->f32 {";
+    let start = source
+        .find(filter)
+        .expect("glTF shadow filter for light zero");
+    source.replace_range(
+        start..start + filter.len(),
+        r#"fn filter_shadow_0(uv:vec2<f32>,depth:f32,texel:vec2<f32>,map_layers:u32)->f32 {
+    var layers=map_layers;
+    // UV already includes the receiver normal bias. Preserve comparison against
+    // clear depth at unusual reference values and avoid non-finite indexing.
+    if((layers&2u)!=0u && depth>=0.0 && depth<=1.0 &&
+       all(uv>=vec2(0.0)) && all(uv<=vec2(1.0))) {
+        let tile=min(vec2<u32>(uv*32.0),vec2(31u));
+        let row=effects.dynamic_shadow_mask[tile.y>>2u][tile.y&3u];
+        if((row&(1u<<tile.x))==0u) { layers=layers&1u; }
+    }"#,
+    );
+}
+
 #[derive(Default)]
 pub struct EffectStats {
     pub static_updates: u32,
@@ -36,6 +68,8 @@ pub struct Effects {
     sampler: wgpu::Sampler,
     pub static_key: [Option<(Mat4, u64, bool)>; MAX_LIGHTS],
     pub dynamic_key: [Option<(Mat4, u64, bool)>; MAX_LIGHTS],
+    #[cfg(all(feature = "quest-shadow-mask", not(target_arch = "wasm32")))]
+    dynamic_shadow_mask: ShadowRows,
     pub reflection_key: Option<(Mat4, u64, [Light; MAX_LIGHTS], bool, bool)>,
     pub shadows: bool,
     pub reflections: bool,
@@ -187,6 +221,8 @@ impl Effects {
             sampler,
             static_key: [None; MAX_LIGHTS],
             dynamic_key: [None; MAX_LIGHTS],
+            #[cfg(all(feature = "quest-shadow-mask", not(target_arch = "wasm32")))]
+            dynamic_shadow_mask: FULL_SHADOW_MASK,
             reflection_key: None,
             shadows: false,
             reflections: false,
@@ -398,6 +434,16 @@ impl Effects {
                     }
                     self.stats.static_visible_by_light[i] = visible;
                 } else {
+                    #[cfg(all(feature = "quest-shadow-mask", not(target_arch = "wasm32")))]
+                    if i == 0 {
+                        self.dynamic_shadow_mask = if renderer.appearance.enabled() {
+                            renderer
+                                .dynamic_shadow_mask(shadow_matrices[i], map.size)
+                                .unwrap_or(FULL_SHADOW_MASK)
+                        } else {
+                            FULL_SHADOW_MASK
+                        };
+                    }
                     self.dynamic_key[i] = Some(key);
                     if render_map {
                         self.stats.dynamic_updates += 1;
@@ -415,6 +461,8 @@ impl Effects {
             .sum();
         let mut uniforms = EffectsUniforms {
             shadow_matrices: shadow_matrices.map(|matrix| matrix.to_cols_array_2d()),
+            #[cfg(all(feature = "quest-shadow-mask", not(target_arch = "wasm32")))]
+            dynamic_shadow_mask: self.dynamic_shadow_mask,
             ..Default::default()
         };
         uniforms.params[0] = shadow_count as f32;

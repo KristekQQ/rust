@@ -1,0 +1,26 @@
+{
+  "brood": {
+    "hp": 1000,
+    "byHunters": {
+      "1": {"guards": 12, "nurses": 7},
+      "2": {"guards": 15, "nurses": 8},
+      "4": {"guards": 18, "nurses": 9}
+    },
+    "nurseHeal": {"hp": 4, "interval": 0.4, "pulses": 3, "cooldown": 2.8, "range": 5.35}
+  },
+  "radius": 15.7, "health": {"axe": 665, "sword": 650, "tachi": 650, "staff": 435}, "heroHp": 148,
+  "hunterColors": [[31,212,255],[255,166,28],[194,100,255],[62,247,114]],
+  "chainsPreview":{"shotMps":18,"returnMps":11.5},
+  "kit": {
+    "sunder": [34, 6, 4.7], "leap": [36, 8, 7.5], "spin": [22, 7, 3.8], "cross": [23, 5, 3.3],
+    "axe-1": [24, 2, 3.6], "axe-2": [21, 2, 3.3], "axe-3": [28, 3, 3.7],
+    "cast": [31, 5, 7], "heal": [0, 29, 6], "ward": [0, 25, 4.6],
+    "bolt": [23, 4, 6.2], "nova": [25, 7, 3.6], "meteor": [34, 9, 6.5], "tide": [22, 12, 6.4],
+    "staff-1": [19, 2, 3.8], "staff-2": [22, 2, 3.4], "staff-3": [22, 2, 4],
+    "draw": [27, 4, 4.1], "thrust": [30, 4, 5.3], "rising": [25, 4, 3.4], "parry": [23, 7, 3.8], "execution": [31, 6, 5],
+    "fangs": [19, 7, 5.4], "needle": [31, 5, 8.3], "swallow": [26, 4, 5.6],
+    "silk": [22, 6, 5.8], "petal": [32, 9, 8.8],
+    "tachi-1": [24, 2, 5.2], "tachi-2": [21, 2, 5.6], "tachi-3": [23, 3, 5.4],
+    "sword-1": [25, 2, 4.3], "sword-2": [23, 2, 3.8], "sword-3": [21, 2, 3.6]
+  }
+}

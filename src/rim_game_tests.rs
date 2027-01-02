@@ -93,6 +93,8 @@ fn fixture_with_shadow_pool(playing: bool, blobs: bool) -> (Game, SceneManager) 
         .collect();
     let game = Game::new(
         Config {
+            practice: false,
+            duel: None,
             enemies,
             swords,
             bolts,
@@ -125,6 +127,107 @@ fn start(game: &mut Game, scene: &mut SceneManager) {
         scene,
     )
     .unwrap();
+}
+
+fn practice_config(scene: &mut SceneManager) -> Config {
+    let swords = [scene.add_cube(HIDDEN), scene.add_cube(HIDDEN)];
+    let marker = scene.add_cube(HIDDEN);
+    serde_json::from_value(json!({
+        "practice": true,
+        "enemies": [], "bolts": [], "beams": [], "charges": [], "hud": [],
+        "swords": swords, "marker": marker, "obstacles": [],
+        "shapes": [{
+            "bounds": {"minX": -80, "maxX": 80, "minY": -1, "maxY": 0, "minZ": -82, "maxZ": 60},
+            "planes": [
+                {"x": 1, "y": 0, "z": 0, "d": 80}, {"x": -1, "y": 0, "z": 0, "d": 80},
+                {"x": 0, "y": 1, "z": 0, "d": 0}, {"x": 0, "y": -1, "z": 0, "d": 1},
+                {"x": 0, "y": 0, "z": 1, "d": 60}, {"x": 0, "y": 0, "z": -1, "d": 82}
+            ]
+        }]
+    }))
+    .unwrap()
+}
+
+fn practice_fixture() -> (Game, SceneManager) {
+    let mut scene = SceneManager::default();
+    let config = practice_config(&mut scene);
+    (Game::new(config, &mut scene).unwrap(), scene)
+}
+
+fn practice_aim(game: &mut Game, scene: &mut SceneManager, pressed: bool) {
+    game.input(
+        Input {
+            aim: Some(pressed),
+            ..Default::default()
+        },
+        scene,
+    )
+    .unwrap();
+}
+
+#[test]
+fn practice_aim_and_flight_slow_time_but_swords_use_real_time() {
+    let (mut game, mut scene) = practice_fixture();
+    assert_eq!(game.player.position, Vec3::new(0., 0., 42.));
+    start(&mut game, &mut scene);
+    let dt = 0.02;
+    game.tick(&mut scene, dt, None, [None; 2]);
+    assert_eq!(game.state()["timeScale"], 1.);
+    practice_aim(&mut game, &mut scene, true);
+    game.tick(&mut scene, dt, None, [None; 2]);
+    assert!(game.player.target.is_some());
+    assert!((game.time_scale - 0.12).abs() < 1e-6);
+    game.input(
+        Input {
+            aim: Some(false),
+            slash: Some(0),
+            ..Default::default()
+        },
+        &mut scene,
+    )
+    .unwrap();
+    game.tick(&mut scene, dt, None, [None; 2]);
+    assert_eq!(game.player.jump_count, 1);
+    assert_eq!(game.player.stamina, 3.);
+    assert!((game.time_scale - 0.45).abs() < 1e-6);
+    assert_eq!(game.swing[0], dt);
+    assert!(game.blades.iter().all(Option::is_some));
+    for _ in 0..180 {
+        game.tick(&mut scene, dt, None, [None; 2]);
+    }
+    let state = game.state();
+    assert_eq!(state["timeScale"], 1.);
+    assert_eq!(state["wave"], 0);
+    assert_eq!(state["wavePopulation"], json!([0, 0, 0]));
+    assert_eq!(state["completedWaves"], 0);
+    assert_eq!(state["enemies"], json!([]));
+    assert_eq!(state["projectiles"]["fired"], 0);
+}
+
+#[test]
+fn practice_brief_aim_tap_is_consumed_once_and_respects_reset_and_stamina() {
+    let (mut game, mut scene) = practice_fixture();
+    start(&mut game, &mut scene);
+    for (reset, stamina, jumps) in [(true, 4., 0), (false, 0., 0), (false, 4., 1)] {
+        game.player.stamina = stamina;
+        practice_aim(&mut game, &mut scene, true);
+        practice_aim(&mut game, &mut scene, false);
+        if reset {
+            game.input(
+                Input {
+                    reset: true,
+                    ..Default::default()
+                },
+                &mut scene,
+            )
+            .unwrap();
+        }
+        for _ in 0..2 {
+            game.tick(&mut scene, 0.02, None, [None; 2]);
+            assert_eq!(game.player.jump_count, jumps);
+        }
+    }
+    assert_eq!(game.player.stamina, 3.);
 }
 
 #[test]
@@ -1494,4 +1597,1217 @@ fn health_drops_persist_into_next_wave_expire_and_clear_on_death_or_teardown() {
         (200..400).contains(&drops),
         "deterministic occasional drops, not every enemy"
     );
+}
+
+fn training_config(scene: &mut SceneManager, spawn: [f32; 3]) -> Config {
+    let mut config = practice_config(scene);
+    config.duel = Some(
+        serde_json::from_value(json!({
+            "warden": scene.add_cube(HIDDEN), "shield": scene.add_cube(HIDDEN),
+            "pistol": scene.add_cube(HIDDEN), "pulse": scene.add_cube(HIDDEN),
+            "ropes": [scene.add_cube(HIDDEN),scene.add_cube(HIDDEN)],
+            "origin": [0.,0.,-5.], "scale":4., "trainingSpawn":spawn
+        }))
+        .unwrap(),
+    );
+    config
+}
+
+/// Use the actual spawn, boss collider, reticle pitch and input handler.
+fn hook_training_boss() -> (Game, SceneManager, Vec3) {
+    let mut scene = SceneManager::default();
+    let mut game = Game::new(training_config(&mut scene, [0., 0., 11.]), &mut scene).unwrap();
+    start(&mut game, &mut scene);
+    game.input(
+        Input {
+            look: Some([0., -248.]),
+            hook: Some((0, true)),
+            ..Default::default()
+        },
+        &mut scene,
+    )
+    .unwrap();
+    let anchor = game.player.hooks[0].unwrap();
+    assert!((anchor.z + 1.52).abs() < 0.01 && anchor.y > 12.);
+    (game, scene, anchor)
+}
+
+#[test]
+fn grapple_training_brakes_before_armor_and_second_hook_allows_a_strike() {
+    for rate in [60, 72, 90, 120] {
+        let (mut game, mut scene, anchor) = hook_training_boss();
+        let dt = 1. / rate as f32;
+        for hand in 0..=1 {
+            if hand == 1 {
+                game.input(
+                    Input {
+                        hook: Some((1, true)),
+                        ..Default::default()
+                    },
+                    &mut scene,
+                )
+                .unwrap();
+                assert!(game.player.hooks[1].is_some());
+            }
+            let mut settled = Vec3::ZERO;
+            for i in 1..=rate * 3 {
+                game.tick(&mut scene, dt, None, [None; 2]);
+                let p = game.player.position;
+                let gap = p.z - anchor.z;
+                assert!(
+                    gap > if hand == 0 { 3. } else { 1.35 },
+                    "gap {gap} at {rate} Hz"
+                );
+                if i == rate * 2 {
+                    settled = p;
+                }
+                if i > rate * 2 {
+                    assert!(p.distance(settled) < 0.02);
+                }
+            }
+            assert!(settled.y > 8.);
+        }
+        game.strikes[1] += 1;
+        game.tick(&mut scene, dt, None, [None; 2]);
+        assert_eq!(game.state()["duel"]["hp"], 90);
+    }
+}
+
+#[test]
+fn grapple_training_swing_clears_either_shoulder_then_flies_free() {
+    for rate in [60, 72, 90, 120] {
+        for side in [-1., 1.] {
+            let (mut game, _, anchor) = hook_training_boss();
+            let dt = 1. / rate as f32;
+            let p = &mut game.player;
+            for _ in 0..rate * 6 / 5 {
+                p.step(&game.world, dt, [side, 0.], false, false, false, 1.7, None);
+            }
+            let release = p.position;
+            assert!(side * release.x > 6. && release.z < anchor.z + 0.25 && release.y > 4.);
+            p.hooks[0] = None;
+            for _ in 0..rate / 2 {
+                p.step(&game.world, dt, [0.; 2], false, false, false, 1.7, None);
+            }
+            assert!(p.position.z < -7. && p.position.y < release.y);
+            assert_eq!(p.yaw, 0.);
+        }
+    }
+}
+
+#[test]
+fn grapple_training_second_catch_during_swing_and_close_retreat() {
+    for rate in [60, 72, 90, 120] {
+        let (mut game, mut scene, anchor) = hook_training_boss();
+        let dt = 1. / rate as f32;
+        // Steer on a single line and aim the other hand at another chest
+        // plate while moving sideways at full speed.
+        for _ in 0..rate * 2 / 3 {
+            game.player
+                .step(&game.world, dt, [0.72, 0.], false, false, false, 1.7, None);
+        }
+        let p = &mut game.player;
+        assert!(p.position.x > 4.);
+        let aim = (anchor + Vec3::X * 2. - p.head(1.7)).normalize();
+        p.yaw = (-aim.x).atan2(-aim.z);
+        p.pitch = aim.y.asin();
+        game.input(
+            Input {
+                hook: Some((1, true)),
+                ..Default::default()
+            },
+            &mut scene,
+        )
+        .unwrap();
+        let hit = game.player.hooks[1].unwrap();
+        assert!((hit.x - 2.).abs() < 0.01);
+        let mut min_gap = f32::INFINITY;
+        for _ in 0..rate * 2 {
+            game.tick(&mut scene, dt, None, [None; 2]);
+            min_gap = min_gap.min(game.player.position.z - anchor.z);
+        }
+        let p = &mut game.player;
+        assert!(min_gap > 1.);
+        assert!(p.head(1.7).distance((anchor + hit) * 0.5) < 2.45);
+        for _ in 0..rate {
+            p.step(&game.world, dt, [0., -0.72], false, false, false, 1.7, None);
+        }
+        assert!(p.position.z - anchor.z > 3.);
+        assert!(p.hooks.iter().all(Option::is_some));
+    }
+}
+
+#[test]
+fn grapple_training_has_one_reusable_target_and_no_attack_timer() {
+    let mut scene = SceneManager::default();
+    let spawn = Vec3::new(0., 0., 11.);
+    for invalid in [[0., 0., -5.], [0., 10., 11.]] {
+        assert!(Game::new(training_config(&mut scene, invalid), &mut scene).is_err());
+    }
+    let mut game = Game::new(training_config(&mut scene, spawn.to_array()), &mut scene).unwrap();
+    start(&mut game, &mut scene);
+    assert!(game.player.position.distance(spawn) < 0.01);
+    let status = game.state();
+    assert!(status["duel"]["patrol"].is_null());
+    assert_eq!(status["duel"]["awake"], true);
+    assert_eq!(status["duel"]["windup"], false);
+    for _ in 0..300 {
+        game.tick(&mut scene, 0.05, None, [None; 2]);
+    }
+    assert_eq!(game.health, 100.);
+    game.player.position.y = -9.;
+    game.tick(&mut scene, 0.02, None, [None; 2]);
+    assert!(game.player.position.distance(spawn) < 0.01);
+    assert_eq!(game.state()["duel"]["falls"], 1);
+    game.player.position = Vec3::new(0., 0., -0.7);
+    for strike in 1..=11 {
+        game.strikes[1] += 1;
+        game.tick(&mut scene, 0.02, None, [None; 2]);
+        assert_eq!(game.state()["duel"]["hp"], 100 - (strike % 10) * 10);
+    }
+}
+
+#[cfg(feature = "native-render")]
+#[test]
+fn grapple_training_xr_both_grips_land_on_the_boss_and_pull_up() {
+    let mut scene = SceneManager::default();
+    let mut game = Game::new(training_config(&mut scene, [0., 0., 11.]), &mut scene).unwrap();
+    start(&mut game, &mut scene);
+    game.set_xr(true);
+    assert!(game.landing_seal_active());
+    let head = Some(Mat4::from_translation(Vec3::Y * 1.65));
+    let mut hands = std::array::from_fn(|hand| {
+        let side = if hand == 0 { -1. } else { 1. };
+        let grip = Mat4::from_translation(Vec3::new(side * 0.25, 1.3, -0.36));
+        XrGrappleInput {
+            grip: Some(grip),
+            ray: Some(grip * Mat4::from_rotation_y(-side * 0.17) * Mat4::from_rotation_x(0.82)),
+            squeeze: Some(0.),
+        }
+    });
+    let step =
+        |game: &mut Game, inputs| game.xr_move_with_grapples(head, None, [0.; 3], 0.025, inputs);
+    step(&mut game, hands);
+    for hand in &mut hands {
+        hand.squeeze = Some(1.);
+    }
+    step(&mut game, hands);
+    let [left, right] = game.player.hooks.map(Option::unwrap);
+    assert!(left.x < -1. && right.x > 1.);
+    for hit in [left, right] {
+        assert!((hit.z + 1.52).abs() < 0.01 && hit.y > 10. && hit.y < 24.4);
+    }
+    for _ in 0..18 {
+        step(&mut game, hands);
+    }
+    assert!(game.player.position.y > 0.3 && game.player.position.z < 10.);
+    hands[0].squeeze = Some(0.);
+    step(&mut game, hands);
+    assert_eq!(game.player.hooks, [None, Some(right)]);
+    hands[1].squeeze = Some(0.);
+    step(&mut game, hands);
+    assert_eq!(game.player.hooks, [None; 2]);
+}
+
+fn duel_fixture() -> (Game, SceneManager) {
+    let (mut game, mut scene) = practice_fixture();
+    game.duel = Some(duel::Duel::new(duel::Setup {
+        #[cfg(feature = "native-render")]
+        porcelain: None,
+        #[cfg(feature = "native-render")]
+        amber: None,
+        loadout: Default::default(),
+        warden: scene.add_cube(HIDDEN),
+        shield: scene.add_cube(HIDDEN),
+        pistol: scene.add_cube(HIDDEN),
+        pulse: scene.add_cube(HIDDEN),
+        ropes: [scene.add_cube(HIDDEN), scene.add_cube(HIDDEN)],
+        origin: [0., 0., 26.],
+        scale: 1.,
+        checkpoints: Vec::new(),
+        patrol: None,
+        training_spawn: None,
+        swing_targets: Vec::new(),
+        street_grid: None,
+        city_blocks: vec![],
+        court: None,
+    }));
+    start(&mut game, &mut scene);
+    (game, scene)
+}
+
+#[cfg(feature = "native-render")]
+#[test]
+fn native_xr_grapples_cast_and_release_each_tracked_hand_independently() {
+    let (mut game, mut scene) = duel_fixture();
+    game.player.position.y = 6.;
+    game.player.yaw = 0.62;
+    game.set_xr(true);
+    let head = Mat4::from_translation(Vec3::Y * 1.65);
+    let grips = [
+        Mat4::from_translation(Vec3::new(-0.26, 1.18, -0.41)),
+        Mat4::from_translation(Vec3::new(0.26, 1.42, -0.38)),
+    ];
+    let mut samples = std::array::from_fn(|hand| XrGrappleInput {
+        grip: Some(grips[hand]),
+        ray: Some(
+            grips[hand]
+                * Mat4::from_rotation_y(if hand == 0 { 0.34 } else { -0.37 })
+                * Mat4::from_rotation_x(-0.52),
+        ),
+        squeeze: Some(0.),
+    });
+    let step = |game: &mut Game, scene: &mut SceneManager, samples: [XrGrappleInput; 2]| {
+        game.xr_move_with_grapples(Some(head), None, [0.; 3], 0.05, samples);
+        game.sync_xr_grapples(scene, samples.map(|hand| hand.grip));
+    };
+    step(&mut game, &mut scene, samples);
+    let origin = game.xr_origin;
+    let expected = samples.map(|hand| {
+        let ray = origin * hand.ray.unwrap();
+        let start = ray.w_axis.truncate();
+        game.world
+            .cast(start, start - 26. * ray.z_axis.truncate())
+            .unwrap()
+            .point
+    });
+    for hand in &mut samples {
+        hand.squeeze = Some(1.);
+    }
+    step(&mut game, &mut scene, samples);
+    let anchors = game.player.hooks.map(Option::unwrap);
+    assert!(anchors[0].distance(anchors[1]) > 1.);
+    for (anchor, expected) in anchors.into_iter().zip(expected) {
+        assert!(anchor.distance(expected) < 1e-4);
+    }
+    assert_eq!(game.xr_origin.x_axis, origin.x_axis);
+
+    let ropes = game.duel.as_ref().unwrap().setup.ropes;
+    samples[0].grip = Some(grips[0] * Mat4::from_translation(Vec3::Y * 0.15));
+    samples[0].ray = Some(grips[0] * Mat4::from_rotation_x(0.6));
+    step(&mut game, &mut scene, samples);
+    assert_eq!(game.player.hooks, anchors.map(Some));
+    for (hand, rope) in ropes.into_iter().enumerate() {
+        let expected_base = (game.xr_origin * samples[hand].grip.unwrap())
+            .w_axis
+            .truncate();
+        let transform = scene.objects()[&rope].transform;
+        assert!(transform.position.distance(expected_base) < 1e-4);
+        assert!((transform.scale.z - anchors[hand].distance(expected_base)).abs() < 1e-4);
+    }
+
+    samples[0].squeeze = Some(0.);
+    step(&mut game, &mut scene, samples);
+    assert_eq!(game.player.hooks, [None, Some(anchors[1])]);
+    assert_eq!(scene.objects()[&ropes[0]].transform.position, HIDDEN);
+    let position_before_loss = game.player.position;
+    let right_ray = samples[1].ray.take();
+    step(&mut game, &mut scene, samples);
+    assert_eq!(game.player.hooks, [None; 2]);
+    assert_eq!(scene.objects()[&ropes[1]].transform.position, HIDDEN);
+    let forward = -origin.z_axis.truncate();
+    assert!((game.player.position - position_before_loss).dot(forward) > 0.01);
+    samples[1].ray = right_ray;
+    step(&mut game, &mut scene, samples);
+    assert_eq!(game.player.hooks, [None; 2]);
+
+    samples[1].squeeze = Some(0.);
+    step(&mut game, &mut scene, samples);
+    samples[1].squeeze = Some(1.);
+    step(&mut game, &mut scene, samples);
+    assert!(game.player.hooks[1].is_some());
+    game.reset_xr_grapples(&mut scene);
+    assert_eq!(scene.objects()[&ropes[1]].transform.position, HIDDEN);
+    step(&mut game, &mut scene, samples);
+    assert_eq!(game.player.hooks, [None; 2]);
+}
+
+#[test]
+fn practice_xr_duel_rebases_grips_and_keeps_encounter_alive() {
+    let (mut game, mut scene) = duel_fixture();
+    game.player.yaw = 0.6;
+    game.player.position.y = -10.;
+    game.set_xr(true);
+    let local = Mat4::from_translation(Vec3::new(0.18, 1.65, 0.1));
+    let grip = Mat4::from_translation(Vec3::new(-0.2, 1.1, -0.5));
+    let origin = game.xr_origin;
+    let sword = game.config_ids.0[0];
+    game.sim_dt = 0.014;
+    game.tick(
+        &mut scene,
+        0.014,
+        Some(origin * local),
+        [Some(origin * grip), None],
+    );
+    assert_eq!(game.state()["duel"]["falls"], 1);
+    assert_eq!(game.player.position, duel::PRACTICE_SPAWN);
+    assert_eq!(game.player.yaw, 0.6);
+    assert_eq!(origin.x_axis, game.xr_origin.x_axis);
+    let expected = (game.xr_origin * grip).w_axis.truncate();
+    assert!(
+        scene.objects()[&sword]
+            .transform
+            .position
+            .distance(expected)
+            < 1e-4
+    );
+    let setup = &game.duel.as_ref().unwrap().setup;
+    assert_ne!(scene.objects()[&setup.warden].transform.position, HIDDEN);
+    assert_eq!(scene.objects()[&setup.shield].transform.position, HIDDEN);
+    game.tick(&mut scene, 0.014, Some(game.xr_origin * local), [None; 2]);
+    assert_eq!(scene.objects()[&sword].transform.position, HIDDEN);
+}
+
+#[test]
+fn practice_wave_block_and_death_release_controls() {
+    let (mut game, mut scene) = duel_fixture();
+    game.input(
+        Input {
+            swap: Some(0),
+            guard: Some(true),
+            wake: true,
+            ..Default::default()
+        },
+        &mut scene,
+    )
+    .unwrap();
+    let period = |g: &mut Game, s: &mut SceneManager| {
+        for _ in 0..250 {
+            g.tick(s, 0.02, None, [None; 2]);
+        }
+    };
+    game.player.pitch = 1.35; // Looking up at the seal still blocks a horizontal wave.
+    period(&mut game, &mut scene);
+    assert_eq!(game.health, 100.);
+    game.input(
+        Input {
+            guard: Some(false),
+            ..Default::default()
+        },
+        &mut scene,
+    )
+    .unwrap();
+    for _ in 0..5 {
+        period(&mut game, &mut scene);
+    }
+    assert_eq!((game.health, game.deaths, game.hits), (0., 1, 5));
+    game.input(
+        Input {
+            hook: Some((0, true)),
+            ..Default::default()
+        },
+        &mut scene,
+    )
+    .unwrap();
+    assert_eq!(game.player.hooks, [None; 2]);
+}
+
+#[test]
+fn practice_seal_strike_from_behind() {
+    let (mut game, mut scene) = duel_fixture();
+    game.player.position = Vec3::new(0., 3.85, 23.5);
+    game.player.yaw = std::f32::consts::PI;
+    game.input(
+        Input {
+            slash: Some(1),
+            ..Default::default()
+        },
+        &mut scene,
+    )
+    .unwrap();
+    game.tick(&mut scene, 0.015, None, [None; 2]);
+    assert_eq!(game.state()["duel"]["hp"], 45);
+    game.tick(&mut scene, 0.015, None, [None; 2]);
+    assert_eq!(game.state()["duel"]["hp"], 45);
+}
+
+#[test]
+fn practice_scaled_warden_uses_body_surface_and_scaled_seal() {
+    let (mut game, mut scene) = duel_fixture();
+    let encounter = game.duel.as_mut().unwrap();
+    encounter.setup.scale = 4.;
+    let warden = encounter.setup.warden;
+    game.player.position = Vec3::new(0., 0., 31.5);
+    game.input(
+        Input {
+            slash: Some(0),
+            ..Default::default()
+        },
+        &mut scene,
+    )
+    .unwrap();
+    game.tick(&mut scene, 0.015, None, [None; 2]);
+    assert_eq!(game.state()["duel"]["hp"], 90);
+    assert_eq!(scene.objects()[&warden].transform.scale, Vec3::splat(4.));
+
+    game.player.position = Vec3::new(0., 20.5, 21.3);
+    game.player.yaw = std::f32::consts::PI;
+    game.input(
+        Input {
+            slash: Some(1),
+            ..Default::default()
+        },
+        &mut scene,
+    )
+    .unwrap();
+    game.tick(&mut scene, 0.015, None, [None; 2]);
+    assert_eq!(game.state()["duel"]["hp"], 35);
+}
+
+#[test]
+fn practice_falls_restore_the_last_grounded_checkpoint() {
+    let (mut game, mut scene) = duel_fixture();
+    let setup = &mut game.duel.as_mut().unwrap().setup;
+    setup.checkpoints = vec![[4., 0.1, 35.], [8., 0., 29.]];
+    setup.prepare_checkpoints(&game.world).unwrap();
+    let tick = |g: &mut Game, s: &mut SceneManager| g.tick(s, 0.015, None, [None; 2]);
+
+    game.player.position.y = -8.;
+    tick(&mut game, &mut scene);
+    assert_eq!(game.player.position, duel::PRACTICE_SPAWN);
+    assert_eq!(game.state()["duel"]["checkpoint"], 0);
+
+    assert!(game.player.teleport(&game.world, Vec3::new(4., 1., 35.)));
+    tick(&mut game, &mut scene);
+    assert_eq!(game.state()["duel"]["checkpoint"], 0);
+    assert!(game.player.teleport(&game.world, Vec3::new(4., 0., 33.)));
+    tick(&mut game, &mut scene);
+    assert_eq!(game.state()["duel"]["checkpoint"], 1);
+    assert_eq!(game.state()["duel"]["feedback"], "Záchytný bod uložen");
+
+    assert!(game.player.teleport(&game.world, Vec3::new(8., 0., 29.)));
+    tick(&mut game, &mut scene);
+    assert_eq!(game.state()["duel"]["checkpoint"], 2);
+    game.player.position.y = -8.;
+    game.player.hooks[0] = Some(Vec3::new(8., 5., 25.));
+    tick(&mut game, &mut scene);
+    assert_eq!(game.player.position, Vec3::new(8., 0., 29.));
+    assert_eq!(game.player.hooks, [None; 2]);
+    assert_eq!(game.state()["duel"]["falls"], 2);
+}
+#[test]
+fn belfry_xr_can_retreat_after_standing_up_under_a_ledge() {
+    let (mut game, _) = belfry_fixture();
+    game.set_xr(true);
+    let mut slab = game.world.mobile.take().unwrap();
+    // A wide horizontal overhang. Its lower face is at 1.20 m.
+    slab.bounds.min_x = 0.;
+    slab.bounds.max_x = 2.;
+    slab.bounds.min_y = 1.2;
+    slab.bounds.max_y = 2.;
+    let z = -5.;
+    for p in &mut slab.planes {
+        if p.x < 0. {
+            p.d = 0.;
+        }
+        if p.x > 0. {
+            p.d = 2.;
+        }
+        if p.y < 0. {
+            p.d = -1.2;
+        }
+        if p.y > 0. {
+            p.d = 2.;
+        }
+    }
+    game.world.body_guard = None;
+    game.world.mobile = Some(slab);
+    let feet = Vec3::new(0.18, 0., z);
+    game.player.position = feet;
+    game.xr_origin = Mat4::from_translation(feet);
+    assert!(game.world.clear(feet, 1.1) && !game.world.clear(feet, 1.35));
+    for n in 0..61 {
+        let head = Mat4::from_translation(Vec3::Y * if n == 0 { 1.1 } else { 1.35 });
+        game.xr_move(Some(head), None, [-1., 0., 0.], false, 1. / 90.);
+    }
+    assert!(
+        game.player.position.x < -0.5,
+        "blocked at {:?}",
+        game.player.position
+    );
+    assert!(game.world.clear(game.player.position, 1.35));
+}
+
+#[test]
+fn belfry_xr_column_collar_and_wall_escape() {
+    let (mut game, _) = belfry_fixture();
+    game.set_xr(true);
+    for y in [13.49, 13.7, 13.95] {
+        assert!(game
+            .world
+            .cast(Vec3::new(5.2, y, 42.6), Vec3::new(4.1, y, 42.6))
+            .is_some());
+    }
+    let wall = game
+        .world
+        .cast(Vec3::new(32.5, 4., 19.), Vec3::new(49., 4., 19.))
+        .unwrap();
+    assert!((wall.point.x - 44.8).abs() < 0.01);
+    let rescued = game.world.course_clearance(Vec3::new(0., 2.1, 28.), 1.7);
+    assert!(
+        (rescued.y - 5.).abs() < 0.01 && game.world.clear(rescued, 1.7),
+        "{rescued:?}"
+    );
+    let inside = Vec3::new(4.74, 9., 42.6);
+    assert!(!game.world.clear(inside, 1.65));
+    game.player.position = inside;
+    game.xr_origin = Mat4::from_translation(inside);
+    let head = Some(Mat4::from_translation(Vec3::Y * 1.65));
+    let ray = Some(
+        Mat4::from_translation(Vec3::new(-0.49, 1.3, 0.))
+            * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2),
+    );
+    game.xr_move(head, ray, [0.; 3], false, 1. / 90.);
+    let at_wall = game.player.position;
+    assert!(
+        at_wall.x > inside.x && game.world.clear(at_wall, 1.65),
+        "{at_wall:?}"
+    );
+    game.player.stamina = 0.;
+    game.player.hooks[0] = Some(Vec3::new(4.89, 10.4, 42.6));
+    for press in [true, false] {
+        game.xr_buttons(press, false);
+        game.xr_move(head, ray, [0.; 3], false, 1. / 90.);
+    }
+    assert_eq!(game.player.jump_count, 1);
+    assert_eq!(game.player.hooks, [None; 2]);
+    for _ in 0..28 {
+        game.xr_move(head, ray, [0.; 3], false, 1. / 90.);
+    }
+    assert!(
+        game.player.position.x > at_wall.x + 0.4 && game.player.position.y > at_wall.y + 0.3,
+        "{:?}",
+        game.player.position
+    );
+}
+#[cfg(feature = "native-render")]
+#[test]
+fn belfry_xr_far_cast_cancel_rearm_and_tracking_loss() {
+    for rate in [72, 90, 120] {
+        let (mut game, _) = belfry_fixture();
+        game.set_xr(true);
+        let dt = 1. / rate as f32;
+        let head = Some(Mat4::from_translation(Vec3::Y * 1.65));
+        let p = Vec3::new(0.25, 1.3, -0.4);
+        let from = game.player.position + p;
+        let ray =
+            |at| Some(glam::camera::rh::view::look_at_mat4(p, at - (from - p), Vec3::Y).inverse());
+        let edge = game
+            .world
+            .course_hit(Vec3::new(670., 2., 0.), Vec3::new(-0.2, 0., 0.96f32.sqrt()))
+            .unwrap();
+        assert!((edge.point.x - 646.).abs() < 0.01);
+        let far = ray(Vec3::new(0., 17., -1.52));
+        let near = ray(Vec3::new(8.25, 15., 14.5));
+        let step = |game: &mut Game, aim, squeeze| {
+            let right = XrGrappleInput {
+                grip: Some(Mat4::from_translation(p)),
+                ray: aim,
+                squeeze: Some(squeeze),
+            };
+            game.xr_move_with_grapples(head, aim, [0.; 3], dt, [XrGrappleInput::default(), right]);
+        };
+        step(&mut game, far, 0.);
+        let at = game.player.xr_hook_target[1].unwrap();
+        assert!(from.distance(at) > 30., "{at:?}");
+        step(&mut game, far, 1.);
+        assert!(game.player.xr_outbound[1].is_some() && game.player.hooks[1].is_none());
+        step(&mut game, far, 0.);
+        assert!(game.player.xr_outbound[1].is_none() && game.player.returning[1].is_some());
+        step(&mut game, far, 0.);
+        // Hold the new squeeze before the same chain has finished returning.
+        for _ in 0..rate {
+            game.player.reel(1, from, dt);
+            step(&mut game, far, 1.);
+            if game.player.xr_outbound[1].is_some() {
+                break;
+            }
+        }
+        let mut frames = 0;
+        while game.player.hooks[1].is_none() && frames < rate {
+            step(&mut game, near, 1.);
+            frames += 1;
+        }
+        assert!((frames as f32 * dt - (from.distance(at) - 26.) / 232.).abs() <= dt + 0.001);
+        assert!(game.player.hooks[1].unwrap().distance(at) < 0.001);
+        for _ in 0..rate / 7 {
+            step(&mut game, None, 1.);
+        }
+        assert!(game.player.hooks[1].is_none());
+        step(&mut game, near, 1.);
+        assert!(game.player.hooks[1].is_none());
+        step(&mut game, near, 0.);
+        let sky = Some(Mat4::from_translation(p) * Mat4::from_rotation_x(1.55));
+        step(&mut game, sky, 1.);
+        assert!(game.player.hooks[1].is_none() && game.player.xr_outbound[1].is_none());
+        step(&mut game, near, 1.);
+        assert!(game.player.hooks[1].is_some());
+    }
+}
+
+#[cfg(feature = "native-render")]
+#[test]
+fn belfry_winch_approach_time() {
+    for rate in [72, 90, 120] {
+        let dt = 1. / rate as f32;
+        for dual in [false, true] {
+            let (mut game, _) = belfry_fixture();
+            game.set_xr(true);
+            let head = Some(Mat4::from_translation(Vec3::Y * 1.65));
+            let start = game.player.position;
+            let mut hands = [-1., 1.].map(|s| {
+                let p = Vec3::new(s * 0.25, 1.3, -0.4);
+                let to = Vec3::new(s * 8.25, 15., 14.5) - start;
+                XrGrappleInput {
+                    grip: Some(Mat4::from_translation(p)),
+                    ray: Some(glam::camera::rh::view::look_at_mat4(p, to, Vec3::Y).inverse()),
+                    squeeze: Some(0.),
+                }
+            });
+            game.xr_move_with_grapples(head, hands[1].ray, [0.; 3], dt, hands);
+            hands[0].squeeze = Some(1.);
+            if dual {
+                hands[1].squeeze = Some(1.);
+            }
+            let mut arrival = None;
+            let mut peak = 0f32;
+            for step in 1..=rate * 2 {
+                game.xr_move_with_grapples(head, hands[1].ray, [0.; 3], dt, hands);
+                peak = peak.max(game.player.flight_speed());
+                if game.player.position.distance(start) >= 12. {
+                    arrival = Some(step);
+                    break;
+                }
+            }
+            let elapsed = arrival.expect("reach the first 12 metres") as f32 * dt;
+            eprintln!("winch {rate}Hz dual={dual} first 12m {elapsed:.3}s peak {peak:.1}m/s");
+            assert!((0.25..0.31).contains(&elapsed), "first 12m {elapsed} s");
+            assert!((90.0..=96.01).contains(&peak));
+        }
+    }
+}
+
+#[cfg(feature = "native-render")]
+#[test]
+fn belfry_full_winch_stops_outside_facade_and_releases() {
+    for rate in [72, 90, 120] {
+        let (mut game, mut scene) = belfry_fixture();
+        game.set_xr(true);
+        let dt = 1. / rate as f32;
+        let start = Vec3::new(24.8, 0., 20.);
+        game.input(
+            Input {
+                teleport: Some(start.to_array()),
+                ..Default::default()
+            },
+            &mut scene,
+        )
+        .unwrap();
+        let p = Vec3::new(0.25, 1.3, -0.4);
+        let point = Vec3::new(44.8, 6.8, 18.) - start;
+        let aim = Some(glam::camera::rh::view::look_at_mat4(p, point, Vec3::Y).inverse());
+        let step = |game: &mut Game, squeeze| {
+            let hands = [
+                XrGrappleInput::default(),
+                XrGrappleInput {
+                    grip: Some(Mat4::from_translation(p)),
+                    ray: aim,
+                    squeeze: Some(squeeze),
+                },
+            ];
+            game.xr_move_with_grapples(
+                Some(Mat4::from_translation(Vec3::Y * 1.65)),
+                aim,
+                [0.; 3],
+                dt,
+                hands,
+            );
+        };
+        step(&mut game, 0.);
+        let mut closest = start.x;
+        for _ in 0..rate / 2 {
+            step(&mut game, 1.);
+            let pos = game.player.position;
+            assert!(
+                pos.x < 44.8 && game.world.clear(pos, 1.65),
+                "{rate} Hz at {pos:?}"
+            );
+            closest = closest.max(pos.x);
+        }
+        assert!(closest > 43., "{rate} Hz reached x={closest}");
+        step(&mut game, 0.);
+        assert!(game.player.hooks[1].is_none());
+    }
+}
+
+#[cfg(feature = "native-render")]
+#[test]
+fn belfry_hold_to_pull_release_to_retract_independently() {
+    let (mut game, _) = belfry_fixture();
+    game.set_xr(true);
+    let head = Some(Mat4::from_translation(Vec3::Y * 1.65));
+    let start = game.player.position;
+    let at = Vec3::new(8.25, 15., 14.5);
+    let mut hands = [-1., 1.].map(|s| {
+        let p = Vec3::new(s * 0.25, 1.3, -0.4);
+        XrGrappleInput {
+            grip: Some(Mat4::from_translation(p)),
+            ray: Some(glam::camera::rh::view::look_at_mat4(p, at - start, Vec3::Y).inverse()),
+            squeeze: Some(0.),
+        }
+    });
+    let step = |g: &mut Game, h: [XrGrappleInput; 2]| {
+        g.xr_move_with_grapples(head, h[1].ray, [0.; 3], 1. / 90., h)
+    };
+    step(&mut game, hands);
+    hands[1].squeeze = Some(1.);
+    for _ in 0..6 {
+        step(&mut game, hands);
+    }
+    assert!(game.player.hooks[1].is_some());
+    hands[1].squeeze = Some(0.);
+    step(&mut game, hands);
+    assert!(game.player.hooks[1].is_none() && game.player.returning[1].is_some());
+    hands[0].squeeze = Some(1.);
+    for _ in 0..28 {
+        step(&mut game, hands);
+    }
+    assert!(game.player.hooks[0].is_some() && game.player.hooks[1].is_none());
+    // Release wins on the same frame the controller pose is lost.
+    hands[0].squeeze = Some(0.);
+    hands[0].ray = None;
+    step(&mut game, hands);
+    assert!(game.player.hooks[0].is_none() && game.player.returning[0].is_some());
+    for _ in 0..100 {
+        for h in 0..2 {
+            game.player.reel(h, game.player.head(1.35), 1. / 90.);
+        }
+        step(&mut game, hands);
+    }
+    assert_eq!(game.player.hooks, [None; 2]);
+    assert_eq!(game.player.returning, [None; 2]);
+}
+
+fn belfry_fixture() -> (Game, SceneManager) {
+    let course: serde_json::Value =
+        serde_json::from_str(include_str!("../examples/thalassa/belfry.json")).unwrap();
+    let mut scene = SceneManager::default();
+    let mut config = training_config(
+        &mut scene,
+        serde_json::from_value(course["trainingSpawn"].clone()).unwrap(),
+    );
+    config.shapes = serde_json::from_value(course["shapes"].clone()).unwrap();
+    config.duel.as_mut().unwrap().swing_targets =
+        serde_json::from_value(course["swingTargets"].clone()).unwrap();
+    config.duel.as_mut().unwrap().court = serde_json::from_value(course["court"].clone()).unwrap();
+    config.duel.as_mut().unwrap().street_grid =
+        serde_json::from_value(course["streetGrid"].clone()).unwrap();
+    config.duel.as_mut().unwrap().loadout =
+        serde_json::from_str(include_str!("../examples/thalassa/loadouts.json")).unwrap();
+    let mut game = Game::new(config, &mut scene).unwrap();
+    start(&mut game, &mut scene);
+    game.input(
+        Input {
+            start: true,
+            look: Some([0., -90.]),
+            ..Default::default()
+        },
+        &mut scene,
+    )
+    .unwrap();
+    (game, scene)
+}
+
+fn course_hook(game: &mut Game, scene: &mut SceneManager, hand: usize, down: bool) {
+    game.input(
+        Input {
+            hook: Some((hand, down)),
+            ..Default::default()
+        },
+        scene,
+    )
+    .unwrap();
+}
+
+#[test]
+fn belfry_split_launch_can_transfer_to_the_boss_or_strike_in_flight() {
+    for rate in [60, 72, 90, 120] {
+        for transfer in [false, true] {
+            let (mut game, mut scene) = belfry_fixture();
+            let dt = 1. / rate as f32;
+            assert_eq!(game.state()["duel"]["assist"], json!([true, true]));
+            for hand in 0..2 {
+                course_hook(&mut game, &mut scene, hand, true);
+                let a = game.player.hooks[hand].unwrap();
+                assert!(
+                    (a.z - 14.5).abs() < 0.01
+                        && (a.y - 15.).abs() < 0.12
+                        && (a.x.abs() - 8.25).abs() < 0.15
+                );
+                assert_eq!(a.x > 0., hand == 1);
+            }
+            for _ in 0..rate {
+                game.tick(&mut scene, dt, None, [None; 2]);
+            }
+            assert!(
+                game.player.position.z < 14.
+                    && game.player.position.y > 11.
+                    && game.player.flight_speed() > 19.
+            );
+            for hand in 0..2 {
+                course_hook(&mut game, &mut scene, hand, false);
+            }
+            if transfer {
+                game.input(
+                    Input {
+                        aim: Some(true),
+                        ..Default::default()
+                    },
+                    &mut scene,
+                )
+                .unwrap();
+                for _ in 0..rate / 3 {
+                    game.tick(&mut scene, dt, None, [None; 2]);
+                }
+                assert_eq!(game.time_scale, 0.28);
+                assert!(game.player.stamina < 3.6 && game.player.position.z > 10.);
+                game.input(
+                    Input {
+                        aim: Some(false),
+                        ..Default::default()
+                    },
+                    &mut scene,
+                )
+                .unwrap();
+                course_hook(&mut game, &mut scene, 0, true);
+                assert!((game.player.hooks[0].unwrap().z + 1.52).abs() < 0.05);
+                assert!(!game.player.swinging());
+                for _ in 0..rate * 2 {
+                    game.tick(&mut scene, dt, None, [None; 2]);
+                }
+                assert!(game.player.position.z > 0. && game.player.position.z < 4.);
+                assert_eq!(game.player.jump_count, 0);
+            } else {
+                for _ in 0..rate {
+                    if game.player.position.z < 0.7 {
+                        break;
+                    }
+                    game.tick(&mut scene, dt, None, [None; 2]);
+                }
+                assert!(game.player.diving());
+                game.strikes[1] += 1;
+                game.tick(&mut scene, dt, None, [None; 2]);
+                assert_eq!(game.state()["duel"]["hp"], 976);
+                for _ in 0..rate / 3 {
+                    game.tick(&mut scene, dt, None, [None; 2]);
+                    assert!(game.player.position.z + 1.52 > 1.49);
+                }
+                // The clearance is not an invisible hook target.
+                let at = game.state()["duel"]["anchor"][2].as_f64().unwrap();
+                assert!((at + 1.52).abs() < 0.01);
+            }
+        }
+    }
+}
+
+#[cfg(feature = "native-render")]
+#[test]
+fn belfry_reel_counts_from_release_grip_before_flight_and_ignores_aim_offset() {
+    let (mut game, mut scene) = belfry_fixture();
+    game.set_xr(true);
+    let head = Mat4::from_translation(Vec3::Y * 1.65);
+    let grip = Mat4::from_translation(Vec3::new(0.3, 1.35, -0.4));
+    let ray = Mat4::from_translation(Vec3::new(0.3, 1.35, -0.65));
+    let open = XrGrappleInput {
+        grip: Some(grip),
+        ray: Some(ray),
+        squeeze: Some(0.),
+    };
+    let hands = [XrGrappleInput::default(), open];
+    game.xr_move_with_grapples(Some(head), Some(ray), [0.; 3], 0.01, hands);
+    let origin = game.xr_origin;
+    game.player.hooks[1] = Some((origin * grip).w_axis.truncate() - Vec3::Z * 10.);
+    game.xr_move_with_grapples(Some(head), Some(ray), [0.; 3], 0.01, hands);
+    let mut time = 0.;
+    for dt in [0.005, 0.052, 0.0055] {
+        time += dt;
+        let wrist = Mat4::from_translation(Vec3::Z * 96. * time) * origin * grip;
+        game.tick(&mut scene, dt, Some(origin * head), [None, Some(wrist)]);
+        if 10. - time * 160. > 1e-4 {
+            let remaining = game.player.returning[1]
+                .unwrap()
+                .distance(wrist.w_axis.truncate());
+            assert!((remaining - (10. - time * 160.)).abs() < 1e-4);
+        }
+    }
+    assert!(game.player.returning[1].is_none());
+}
+
+#[test]
+fn belfry_reel_tracks_length_moving_hand_and_blocks_only_the_released_hook() {
+    for rate in [60, 72, 90, 120] {
+        let dt = 1. / rate as f32;
+        let (mut game, mut scene) = belfry_fixture();
+        course_hook(&mut game, &mut scene, 0, true);
+        let at = game.player.hooks[0].unwrap();
+        let socket = |game: &Game| {
+            duel::Duel::socket(
+                Mat4::from_rotation_translation(
+                    Quat::from_rotation_y(game.player.yaw)
+                        * Quat::from_rotation_x(game.player.pitch),
+                    game.player.head(1.7),
+                ),
+                0,
+            )
+        };
+        let released_from = socket(&game);
+        course_hook(&mut game, &mut scene, 0, false);
+        assert_eq!(game.player.returning, [Some(at), None]);
+        assert!(!game.player.swinging());
+        course_hook(&mut game, &mut scene, 0, true);
+        course_hook(&mut game, &mut scene, 1, true);
+        assert!(game.player.hooks[0].is_none() && game.player.hooks[1].is_some());
+        game.tick(&mut scene, dt, None, [None; 2]);
+        let tip = game.player.returning[0].unwrap();
+        assert!(
+            (at.distance(released_from) - tip.distance(socket(&game)) - 160. * dt).abs() < 0.0001
+        );
+        course_hook(&mut game, &mut scene, 0, false);
+        assert_eq!(game.player.returning[0], Some(tip));
+        game.player.reset_input();
+        assert_eq!(game.player.returning, [None; 2]);
+        // Each hand pays in the same amount of cable per second, even when
+        // the grip overtakes the old anchor, strafes or flies away at top speed.
+        for velocity in [Vec3::ZERO, Vec3::Z * 96., Vec3::NEG_Z * 96., Vec3::X * 96.] {
+            for (hand, length) in [10., 15.].into_iter().enumerate() {
+                game.player.hooks[hand] = Some(Vec3::NEG_Z * length);
+                game.player.release_hook(hand, Some(Vec3::ZERO));
+            }
+            for step in 1..=rate / 2 {
+                let elapsed = step as f32 * dt;
+                let wrist = velocity * elapsed;
+                for (hand, length) in [10., 15.].into_iter().enumerate() {
+                    game.player.release_hook(hand, Some(wrist));
+                    game.player.reel(hand, wrist, dt);
+                    let remaining = length - elapsed * 160.;
+                    if remaining <= 1e-4 {
+                        assert!(game.player.returning[hand].is_none());
+                    } else {
+                        let tip = game.player.returning[hand].unwrap();
+                        assert!((tip - wrist - Vec3::NEG_Z * remaining).length() < 1e-4);
+                    }
+                }
+            }
+        }
+        course_hook(&mut game, &mut scene, 0, true);
+        assert!(game.player.hooks[0].is_some());
+    }
+}
+
+#[test]
+fn belfry_walking_warden_moves_only_body_hooks_and_sends_a_damaging_wave() {
+    let (mut game, mut scene) = belfry_fixture();
+    let dt = 1. / 72.;
+    // Let the first step begin before checking the two different anchor spaces.
+    for _ in 0..440 {
+        game.tick(&mut scene, dt, None, [None; 2]);
+    }
+    let origin = |g: &Game| Vec3::from_array(g.duel.as_ref().unwrap().setup.origin);
+    let at = origin(&game);
+    let hit = |g: &Game, o: Vec3| {
+        g.world
+            .cast(o + Vec3::new(0., 13., 12.), o + Vec3::Y * 13.)
+            .unwrap()
+            .point
+    };
+    assert!(at.z > -5. && (hit(&game, at).z - at.z - 3.48).abs() < 0.01);
+    let stone = Vec3::new(-8.25, 15., 14.5);
+    let boss = game.duel.as_ref().unwrap().setup.warden;
+    let hook = hit(&game, at);
+    let local_hook = scene.objects()[&boss]
+        .transform
+        .model()
+        .inverse()
+        .transform_point3(hook);
+    game.player.hooks = [Some(hook), Some(stone)];
+    for _ in 0..24 {
+        game.tick(&mut scene, dt, None, [None; 2]);
+    }
+    let moved = origin(&game);
+    assert!(at.distance(moved) > 0.8);
+    // The line stays on the same piece of armour, not the next point the
+    // old world-space Z ray would strike after the giant rotates.
+    let attached = scene.objects()[&boss]
+        .transform
+        .model()
+        .transform_point3(local_hook);
+    assert!(game.player.hooks[0].unwrap().distance(attached) < 0.005);
+    let centre = moved + Vec3::Y * 13.;
+    let surface = game
+        .world
+        .cast(centre + (attached - centre) * 2., centre)
+        .unwrap();
+    assert!(surface.point.distance(attached) < 0.005);
+    assert_eq!(game.player.hooks[1], Some(stone));
+    game.player.reset_input();
+    assert!(game.player.teleport(&game.world, Vec3::new(0., 0., 6.)));
+    let before = game.health;
+    let mut warned = false;
+    for _ in 0..490 {
+        game.tick(&mut scene, dt, None, [None; 2]);
+        warned |= game.state()["duel"]["windup"] == true;
+        assert!(game.world.clear(game.player.position, 1.7));
+    }
+    assert!(warned && game.health < before);
+}
+
+#[test]
+fn belfry_pursuit_reaches_both_rear_corners_and_rotates_the_whole_target() {
+    let (mut game, mut scene) = belfry_fixture();
+    let setup = &game.duel.as_ref().unwrap().setup;
+    let boss = setup.warden;
+    let [l, b, r, f] = setup.court.unwrap();
+    // Ground is 20 times the previous 280 x 288 m footprint. The boss
+    // stays seven metres inside the perimeter walls in every orientation.
+    assert_eq!((r - l + 14.) * (f - b + 14.), 20. * 280. * 288.);
+    for side in [-1., 1.] {
+        let target = Vec3::new(side * 36., 0., -70.);
+        assert!(game.player.teleport(&game.world, target));
+        let mut arrived = false;
+        for frame in 0..(35 * 72) {
+            game.tick(&mut scene, 1. / 72., None, [None; 2]);
+            let pose = scene.objects()[&boss].transform;
+            let at = pose.position;
+            assert!((l..=r).contains(&at.x) && (b..=f).contains(&at.z));
+            assert!(game.world.clear(game.player.position, 1.7));
+            if frame % 12 == 0 {
+                let centre = at + Vec3::Y * 12.;
+                let forward = Quat::from_rotation_y(pose.rotation.y) * Vec3::Z;
+                let hit = game.world.cast(centre + forward * 6., centre).unwrap();
+                assert!((hit.point - (centre + forward * 3.48)).length() < 0.002);
+                assert!(hit.normal.dot(forward) > 0.999);
+                let guard = centre + forward * 4.5;
+                assert!(!game.world.clear(guard, 1.7));
+                assert!(game.world.clear(centre + forward * 5.25, 1.7));
+                if at.x * side > 25.
+                    && at.z < -55.
+                    && at.distance(target) < 15.
+                    && forward.dot((target - at).normalize()) > 0.95
+                {
+                    arrived = true;
+                    break;
+                }
+            }
+        }
+        assert!(
+            arrived,
+            "target {target:?}, last {:?}",
+            scene.objects()[&boss].transform.position
+        );
+    }
+}
+
+#[test]
+fn belfry_defeat_lowers_both_armor_proxies_and_keeps_the_court_open() {
+    let (mut game, mut scene) = belfry_fixture();
+    let at = Vec3::from_array(game.duel.as_ref().unwrap().setup.origin);
+    let point = |height| at + Vec3::Y * height;
+    assert!(!game.world.clear(point(18.), 1.7));
+    assert!(game
+        .world
+        .cast(point(18.) + Vec3::Z * 9., point(18.))
+        .is_some());
+    assert!(game.player.teleport(&game.world, Vec3::new(0., 0., 0.1)));
+    game.player.pitch = 0.;
+    assert_eq!(game.state()["duel"]["hp"], 1000);
+    for _ in 0..100 {
+        game.strikes[1] += 1;
+        game.tick(&mut scene, 1. / 72., None, [None; 2]);
+    }
+    assert_eq!(game.state()["duel"]["hp"], 0);
+    assert_eq!(game.kills, 1);
+    assert!(game.world.clear(point(18.), 1.7));
+    assert!(game
+        .world
+        .cast(point(18.) + Vec3::Z * 9., point(18.))
+        .is_none());
+    let top = game.world.cast(point(25.), point(5.)).unwrap().point.y;
+    assert!((top - 24.4 * 0.58).abs() < 0.001);
+    assert!(game.world.clear(Vec3::new(0., 9., 88.), 1.7));
+}
+
+#[test]
+fn belfry_single_hands_clear_their_tower_and_burst_costs_stamina() {
+    for hand in 0..2 {
+        let (mut game, mut scene) = belfry_fixture();
+        course_hook(&mut game, &mut scene, hand, true);
+        for i in 1..=90 {
+            if i == 12 && hand == 0 {
+                game.input(
+                    Input {
+                        dash: true,
+                        ..Default::default()
+                    },
+                    &mut scene,
+                )
+                .unwrap();
+            }
+            game.tick(&mut scene, 1. / 72., None, [None; 2]);
+        }
+        let p = &game.player;
+        assert!(p.position.z < 10. && p.position.y > 8. && p.position.x.abs() > 4.);
+        assert_eq!(p.position.x > 0., hand == 1);
+        assert_eq!(p.dash_count, u32::from(hand == 0));
+        assert_eq!(p.yaw, 0.);
+        if hand == 0 {
+            assert!(p.stamina < 4.);
+        }
+    }
+}
+
+#[test]
+fn belfry_ignores_out_of_reach_and_occluded_targets() {
+    let (mut game, mut scene) = belfry_fixture();
+    game.duel.as_mut().unwrap().setup.swing_targets = vec![[-10., 16., 11.], [16., 25., -21.]];
+    for hand in 0..2 {
+        course_hook(&mut game, &mut scene, hand, true);
+    }
+    assert_eq!(game.player.hooks, [None; 2]);
+}
+
+#[test]
+fn belfry_fall_restores_launch_and_empty_focus_stays_at_normal_speed() {
+    let (mut game, mut scene) = belfry_fixture();
+    game.player.position.y = -9.;
+    game.player.pitch = -0.8;
+    game.tick(&mut scene, 0.02, None, [None; 2]);
+    assert_eq!(game.state()["duel"]["assist"], json!([true, true]));
+    for hand in 0..2 {
+        course_hook(&mut game, &mut scene, hand, true);
+    }
+    for _ in 0..12 {
+        game.tick(&mut scene, 0.02, None, [None; 2]);
+    }
+    game.input(
+        Input {
+            aim: Some(true),
+            dash: true,
+            ..Default::default()
+        },
+        &mut scene,
+    )
+    .unwrap();
+    game.tick(&mut scene, 0.02, None, [None; 2]);
+    assert!(
+        game.player.describe()["stamina"]["regenDelay"]
+            .as_f64()
+            .unwrap()
+            > 1.9
+    );
+    game.player.stamina = 0.;
+    for _ in 0..112 {
+        game.tick(&mut scene, 0.02, None, [None; 2]);
+        assert_eq!(game.time_scale, 1.);
+        assert_eq!(game.player.stamina, 0.);
+    }
 }

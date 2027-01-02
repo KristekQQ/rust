@@ -8,7 +8,7 @@ pub fn sample_channel(channel: &AnimationChannel, time: f32) -> Result<Vec<f32>,
     sample_channel_into(channel, time, &mut sampled)?;
     Ok(sampled)
 }
-fn sample_channel_into(
+pub(crate) fn sample_channel_into(
     channel: &AnimationChannel,
     time: f32,
     sampled: &mut Vec<f32>,
@@ -347,6 +347,21 @@ struct AnimationScratch {
     animated_weights: Vec<bool>,
 }
 impl AnimationWorkspace {
+    fn copy_from_pose(&mut self, pose: &ModelPose) -> &mut AnimationScratch {
+        let scratch = self.scratch.get_or_insert_with(|| {
+            Box::new(AnimationScratch {
+                pose: pose.clone(),
+                sampled: Vec::new(),
+                parents: Vec::new(),
+                stack: Vec::new(),
+                next_playback: None,
+                animated_weights: Vec::new(),
+            })
+        });
+        copy_pose_into(pose, &mut scratch.pose);
+        scratch
+    }
+
     pub(crate) fn retained_bytes(&self) -> usize {
         let Some(s) = &self.scratch else {
             return 0;
@@ -423,6 +438,9 @@ impl ModelInstance {
             render_bounds_cache,
             asset,
             pose,
+            unlit_red_dye: None,
+            rigid_dissolve: None,
+            emissive_flow: None,
             playback: None,
             playback_revision: 0,
             scene,
@@ -435,6 +453,28 @@ impl ModelInstance {
     }
     pub(crate) fn render_bounds(&self) -> Result<(Vec3, Vec3), String> {
         self.render_bounds_cache.bounds(&self.asset, &self.pose)
+    }
+    /// Publish procedural joint transforms only after validating the complete
+    /// pose and its skinned bounds. Reuse the same buffers as clip playback.
+    pub(crate) fn pose_joints(&mut self, joints: &[NodeTrs]) -> Result<(Vec3, Vec3), String> {
+        if self.playback.is_some() || joints.len() != self.asset.nodes.len() {
+            return Err("Procedural pose requires matching nodes and no clip".into());
+        }
+        let scratch = self.animation_workspace.copy_from_pose(&self.pose);
+        scratch.pose.local_trs.copy_from_slice(joints);
+        let result = recompute_world_reuse(
+            &self.asset,
+            &mut scratch.pose,
+            &mut scratch.parents,
+            &mut scratch.stack,
+        )
+        .and_then(|()| self.render_bounds_cache.bounds(&self.asset, &scratch.pose));
+        if result.is_ok() {
+            std::mem::swap(&mut self.pose, &mut scratch.pose);
+            self.revision = self.revision.wrapping_add(1);
+        }
+        self.animation_workspace.limit();
+        result
     }
     pub fn play(&mut self, clip: usize, looping: bool) -> Result<(), String> {
         if clip >= self.asset.animations.len() {
@@ -554,17 +594,7 @@ impl ModelInstance {
         if !playback.looping && (advanced >= duration || advanced < 0.) {
             playback.playing = false;
         }
-        let scratch = self.animation_workspace.scratch.get_or_insert_with(|| {
-            Box::new(AnimationScratch {
-                pose: self.pose.clone(),
-                sampled: Vec::new(),
-                parents: Vec::new(),
-                stack: Vec::new(),
-                next_playback: None,
-                animated_weights: Vec::new(),
-            })
-        });
-        copy_pose_into(&self.pose, &mut scratch.pose);
+        let scratch = self.animation_workspace.copy_from_pose(&self.pose);
         apply_clip_reuse(
             &self.asset,
             &mut scratch.pose,

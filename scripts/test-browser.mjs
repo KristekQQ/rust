@@ -79,6 +79,12 @@ const suites = [
     {name:"rim-stress-xr",path:"tests/rim-gameplay.html?stress=32",status:"#result",xrReport:true,softwareTimeoutMs:600000},
     {name:"rim-spatial-batches-xr",path:"tests/rim-gameplay.html?stress=256",status:"#result",xrReport:true,softwareTimeoutMs:600000},
     {name:"rim-gameplay",path:"tests/rim-gameplay.html",status:"#result",xrReport:true,softwareTimeoutMs:600000},
+    {name:'thalassa',path:'examples/thalassa/?verify=1',status:'#result',pageScreenshot:true},
+    {name:'thalassa-attacks',path:'examples/thalassa-attacks/?verify=1',status:'#result',pageScreenshot:true},
+    {name:'thalassa-belfry',path:'examples/thalassa/?training=2&verify=1',status:'#result',pageScreenshot:true},
+    {name:'thalassa-training',path:'examples/thalassa/?training=1&verify=1',status:'#result',pageScreenshot:true},
+    {name:'thalassa-attacks-xr',path:'tests/thalassa-attacks-xr.html?actor=amber&map=cathedral&duel=brood&hunters=4&from=2',status:'#result',xrReport:true},
+    {name:'thalassa-xr',path:'tests/thalassa-xr.html',status:'#result',backends:['webgl'],xrReport:true},
     {name:'rim',path:'examples/rim/?verify=1',status:'#result',button:'#verify',softwareTimeoutMs:600000},
     { name: 'shadow-cache', path: 'tests/shadow-cache.html', status: '#result' },
     { name: 'gltf-material-cache', path: 'tests/gltf-material-cache.html', status: '#result', softwareTimeoutMs:300000 },
@@ -381,6 +387,12 @@ try {
         try {
             const url = new URL(suite.path, baseUrl);
             url.searchParams.set('backend', backend === 'webgl' ? 'webgl' : 'auto');
+            if (capture && suite.name === 'thalassa-belfry') url.searchParams.set('stills','1');
+            if (capture && suite.name === 'thalassa' && process.env.THALASSA_MOTION === '1') url.searchParams.set('motion','1');
+            if (suite.name === 'thalassa-attacks' && process.env.THALASSA_MANGA) {
+                for (const [k,v] of Object.entries({actor:'porcelain',duel:'sword',seed:'17',detail:'manga'})) url.searchParams.set(k,v);
+                if (process.env.THALASSA_MANGA === 'profile') url.searchParams.set('profile','1');
+            }
             if (suite.name === 'observer-debug-bounds') url.searchParams.set('profile', process.env.VERIFY_WASM_PROFILE || 'dev');
             if (arenaLegacyStress && suite.name === 'arena-minute') url.searchParams.set('legacyStress','1');
             if (xrSlow && suite.xrReport) url.searchParams.set('slow','1');
@@ -601,9 +613,14 @@ try {
                     await writeFile(path.join(output,`fusion-${backend}-${item.name}.png`),Buffer.from(item.png,'base64'));
                 }
             }
-            if (capture && suite.name === 'rim') {
-                for (const stage of await page.evaluate(() => window.rimVisualEvidence??[])) {
-                    await writeFile(path.join(output, `rim-${backend}-${stage.label}.png`), Buffer.from(stage.png.split(',')[1], 'base64'));
+            if (capture && ['rim','thalassa','thalassa-belfry','thalassa-attacks'].includes(suite.name)) {
+                // A full motion capture can exceed the protocol message limit.
+                const count = await page.evaluate(() => window.rimVisualEvidence?.length ?? 0);
+                for (let start = 0; start < count; start += 24) {
+                    const frames = await page.evaluate(i => window.rimVisualEvidence.slice(i, i + 24), start);
+                    for (const stage of frames) {
+                        await writeFile(path.join(output, `${suite.name}-${backend}-${stage.label}.png`), Buffer.from(stage.png.split(',')[1], 'base64'));
+                    }
                 }
             }
             if (capture && suite.xrReport) {

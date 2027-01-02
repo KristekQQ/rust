@@ -20,10 +20,14 @@ wasm-opt = ["-O3"]
 [features]
 # Native diagnostic allocator; excluded from normal and WASM builds.
 animation-allocation-probe = []
+# Opt-in native shader and skinned atlas optimizations.
+quest-skin-frames = ["native-render"]
+quest-shadow-mask = ["native-render", "glam/f64"]
 # Opt-in native renderer; browser defaults remain unchanged.
 native-render = ["wgpu/vulkan", "wgpu/vulkan-portability"]
 
 [dependencies]
+bincode = "1.3.3"
 bytemuck = { version = "1.25", features = ["derive"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"

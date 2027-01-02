@@ -248,6 +248,13 @@ pub struct ModelInstance {
     pub(crate) render_bounds_cache: std::sync::Arc<crate::gltf_bounds::RenderBoundsCache>,
     pub asset: std::sync::Arc<ModelAsset>,
     pub pose: ModelPose,
+    /// Optional linear dye for red pigment in a skinned unlit base map.
+    /// Appearance belongs to this instance, never the shared glTF asset.
+    pub(crate) unlit_red_dye: Option<[f32; 3]>,
+    /// Per-instance [front progress, local frequency] for rigid mesh dissolution.
+    pub(crate) rigid_dissolve: Option<[f32; 2]>,
+    /// Node, simulation seconds and impulse for vertex-painted emissive flow.
+    pub(crate) emissive_flow: Option<(usize, f32, f32)>,
     pub playback: Option<AnimationPlayback>,
     /// Identity of an explicit playback command; normal animation frames keep it.
     pub playback_revision: u64,

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Brána nářků · Strážce rokle</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="gpu-canvas" tabindex="0" aria-label="Brána nářků, pohled z první osoby"></canvas>
+<div id="hud">
+<header>
+<svg viewBox="-25 -25 50 50" fill="none" stroke="currentColor" aria-hidden="true"><circle r="16"/><circle r="13"/><path fill="currentColor" stroke="none" d="M0 -25 4 -5 19 -15 6 0 19 15 4 5 0 25 -4 5 -19 15 -6 0 -19 -15 -4 -5Z"/><circle r="4" fill="#261b21"/></svg>
+<div><small id="realm">JIGOKU ・ 地獄</small><h1 id="area">Brána nářků</h1></div>
+</header>
+<nav><button id="restart" title="Na začátek (R)" aria-label="Na začátek"><svg viewBox="0 0 24 24"><path d="M4 10 A8.2 8.2 0 1 1 5 17 M4 3v7h7"/></svg></button>
+<button id="sound" title="Ztlumit zvuk (M)" aria-label="Zvuk" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3Z"/><path class="waves" d="M15 8q4 4 0 8m3-11q7 7 0 14"/><path class="mute" d="m15 9 6 6m0-6-6 6"/></svg></button>
+<button id="help">Ovládání <kbd>H</kbd></button>
+<button id="full" title="Celá obrazovka" aria-label="Celá obrazovka"><svg viewBox="0 0 24 24"><path d="M3 9 V3 H9 M15 3 H21 V9 M21 15 V21 H15 M9 21 H3 V15"/></svg></button></nav>
+<div id="vr-controls"><button id="enter-vr" hidden>Vstoupit do VR</button>
+<div id="vr-status" role="status" hidden></div></div>
+<div id="mission" hidden></div>
+<section id="enemy" hidden aria-label="Zdraví nepřítele">
+<div id="portrait" aria-hidden="true"></div>
+<div class="vitals"><div id="foe"></div>
+<div class="bar"><i id="boss"></i></div>
+<div id="points"></div></div>
+</section>
+<div id="sight"></div>
+<div id="message"></div>
+<div class="hand left"><div><kbd>Q</kbd> <span id="hook0">Levý hák</span></div><div><kbd>1</kbd> <span id="off">Meč</span></div></div>
+<div class="hand right"><div><span id="hook1">Pravý hák</span> <kbd>E</kbd></div><div><span id="main">Meč</span> <kbd>2</kbd></div></div>
+<footer><div id="hint">Načítám arénu…</div><div class="bar"><i id="life"></i></div><div id="energy"><b></b><b></b><b></b><b></b></div></footer>
+</div>
+<dialog id="guide">
+<small id="guide-area">ROKLE ZVONŮ</small><h2>Ovládání</h2>
+<figure><img src="portraits.png" width="2172" height="724" alt="Masky protivníků">
+<figcaption><span>Rudý rónin</span><span>Havran</span><span>Strážce rokle</span></figcaption></figure>
+<dl>
+<dt>Myš</dt><dd>Klikni do hry pro rozhlížení. Esc uvolní kurzor.</dd>
+<dt>W A S D · Shift</dt><dd>Chůze a běh. Ve vzduchu řídíš směr.</dd>
+<dt>Q / E</dt><dd id="cables">Jakmile zaměřovač zezlátne, drž jeden hák. Pomocí A / D se zhoupni do strany. W tě přitáhne, S povolí řetěz. Za letu hák pusť, nebo se druhým přitáhni na dosah meče.</dd>
+<dt>Mezerník</dt><dd id="slow">Drž pro zpomalení a míření, pusť pro skok. Skok i výpad stojí dílek výdrže.</dd>
+<dt>C</dt><dd id="thrust">Výpad ve směru pohybu.</dd>
+<dt>1 / 2</dt><dd>Levá ruka přepíná meč a štít, pravá meč a pistoli.</dd>
+<dt>Levé tl. / X</dt><dd>Pravá ruka · sek nebo výstřel.</dd>
+<dt>Pravé tl. / Z</dt><dd>Levá ruka · sek nebo držení štítu.</dd>
+<dt id="goal">Výprava</dt><dd id="objective">Poraz šest hlídek. Šipka ukazuje k nejbližší. Až Strážce seskočí, přeskoč vlnu a háky se dostaň k pečeti na jeho šíji.</dd>
+<dt>M</dt><dd>Vypnout nebo zapnout zvuk.</dd>
+<dt>R</dt><dd>Začít znovu.</dd>
+</dl><a id="course" hidden></a><a id="route" hidden></a><button id="close">Zpět na most</button></dialog>
+<output id="result" hidden></output>
+<script type="module" src="main.js"></script>
+</body></html>

@@ -21,7 +21,24 @@ struct ComboIndicator {
     scale: Vec3,
 }
 
+/// Optional desktop final-pass draw owned by the active preview handle.
+/// A dropped handle immediately releases its resources and stops drawing.
+pub(crate) type DesktopOverlay = dyn Fn(
+    &SceneRenderer,
+    RenderView,
+    [u32; 2],
+) -> (
+    [Option<wgpu::RenderBundle>; super::renderer::VIEW_OVERLAY_SLOTS],
+    super::postprocess::FocusGrade,
+);
+
+/// Owned by the equipped encounter. Drawn with the current eye's depth and
+/// uniform slot in the existing final pass, independent of spectator overlays.
+pub(crate) type XrOverlay = dyn Fn(&SceneRenderer, RenderView, u32) -> Option<wgpu::RenderBundle>;
+
 pub struct State {
+    pub(crate) xr_overlay: Option<std::rc::Weak<XrOverlay>>,
+    pub(crate) desktop_overlay: Option<std::rc::Weak<DesktopOverlay>>,
     renderer: SceneRenderer,
     output: CanvasOutput,
     postprocess: PostProcessor,
@@ -72,6 +89,9 @@ impl DerefMut for State {
     }
 }
 impl State {
+    pub(crate) fn desktop_format(&self) -> wgpu::TextureFormat {
+        self.output.color_format()
+    }
     pub async fn new(
         canvas: &HtmlCanvasElement,
         check_current: impl Fn() -> Result<(), JsValue>,
@@ -95,6 +115,8 @@ impl State {
             renderer,
             output,
             postprocess,
+            desktop_overlay: None,
+            xr_overlay: None,
             person_layer: None,
             person_params: [0.; 4],
             xr_depth_resolve: None,
@@ -436,6 +458,9 @@ impl State {
     }
     pub fn screen_to_plane(&self, u: f32, v: f32, height: f32) -> Option<Vec3> {
         crate::render_math::screen_to_horizontal_plane(self.view.view_projection, u, v, height)
+    }
+    pub(crate) fn debug_projection(&self) -> Mat4 {
+        self.view.view_projection
     }
     #[cfg(debug_assertions)]
     pub(crate) fn debug_scene_bounds(&self) -> serde_json::Value {
@@ -1165,6 +1190,21 @@ impl State {
             && self.person_params[1] > 0.0
             && self.person_layer.is_some();
         let mut commands = Vec::with_capacity(if draw_person { 4 } else { 3 });
+        let (extra, grade) = if self.xr_rendering {
+            let mut bundles = [const { None }; super::renderer::VIEW_OVERLAY_SLOTS];
+            if let Some(draw) = self.xr_overlay.as_ref().and_then(std::rc::Weak::upgrade) {
+                bundles[0] = draw(&self.renderer, self.view, main_view_slot);
+            }
+            (bundles, Default::default())
+        } else {
+            self.desktop_overlay
+                .as_ref()
+                .and_then(std::rc::Weak::upgrade)
+                .map(|draw| draw(&self.renderer, self.view, [target.width, target.height]))
+                .unwrap_or_default()
+        };
+        // Frame-local, including when a preview has been dropped or switched.
+        self.postprocess.fxaa_focus = grade;
         let mut postprocessed = false;
         if self
             .postprocess
@@ -1227,7 +1267,11 @@ impl State {
             if let Some(final_draw) = final_draw {
                 commands.push(
                     self.renderer
-                        .draw_postprocess_overlays(&overlays, &final_draw)
+                        .draw_postprocess_overlays_with_bundles(
+                            &overlays,
+                            &final_draw,
+                            extra.each_ref().map(Option::as_ref),
+                        )
                         .map_err(|e| JsValue::from_str(&e))?,
                 );
                 postprocessed = true;
@@ -1238,9 +1282,18 @@ impl State {
                 self.xr_depth_resolve = None;
             }
             commands.push(
-                self.renderer
-                    .render_view_slot(self.view, &target, main_view_slot)
-                    .map_err(|e| JsValue::from_str(&e))?,
+                if extra.iter().any(Option::is_some) {
+                    self.renderer.render_view_with_volumes(
+                        self.view,
+                        &target,
+                        main_view_slot,
+                        extra,
+                    )
+                } else {
+                    self.renderer
+                        .render_view_slot(self.view, &target, main_view_slot)
+                }
+                .map_err(|e| JsValue::from_str(&e))?,
             );
         }
         if draw_person {

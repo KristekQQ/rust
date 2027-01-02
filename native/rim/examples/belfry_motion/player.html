@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="cs">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Koruna větrů · Let na řetězech</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--hot:#e8b866;--ink:#fff5dc;--muted:#b3bab8;--edge:#374345}
+body{margin:0;min-height:100svh;display:grid;place-items:center;background:radial-gradient(ellipse at 38% 0%,#1c3235,transparent 58%),#0b1114;color:var(--ink);font:15px/1.35 system-ui,sans-serif}
+main{width:min(1280px,96vw,max(620px,calc((100svh - 254px)*16/9)));padding:10px 0}
+header,.controls,nav,.cue{display:flex;align-items:center}
+header{gap:16px;margin-bottom:12px}
+h1{font:500 clamp(20px,3vw,34px)/1.2 Georgia,serif;margin:0}
+small,nav b,.cue b{font:600 11px/1.2 ui-monospace,monospace;letter-spacing:.13em;color:#f2ca89}
+small{padding-right:14px;border-right:1px solid var(--edge)}
+a{margin-left:auto;color:var(--ink);text-decoration:none;font-size:14px}
+a:hover{color:var(--hot)}
+figure{margin:0;position:relative;background:#160e0e;isolation:isolate;box-shadow:0 12px 52px #0005}
+video{display:block;width:100%;aspect-ratio:16/9;background:#080505;cursor:pointer}
+.cue{padding:10px 14px;gap:14px;background:#152023;color:#fff4ea;min-height:46px}
+.cue b{color:#f4c985;white-space:nowrap;letter-spacing:.05em}
+.cue span{font-size:14px}
+.controls{margin-left:auto;gap:10px}
+button{color:var(--muted);background:none;border:none;font:inherit;cursor:pointer;padding:7px;white-space:nowrap}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid #ffb59b;outline-offset:1px}
+button:hover,button[aria-pressed=true]{color:#fff3dd}
+.controls button{font-size:13px;font-weight:600;line-height:1.2}
+#play{min-width:36px;font-size:16px;color:#ffe4ce}
+#loop[aria-pressed=true]{color:#f4c985}
+#rate{width:53px;color:#fff3dd}
+input{display:block;position:absolute;bottom:0;left:0;width:100%;margin:0;height:18px;transform:translateY(50%);appearance:none;cursor:pointer;background:transparent}
+input::-webkit-slider-runnable-track{height:3px;background:linear-gradient(to right,var(--hot) var(--pos,0%),#dfad9555 var(--pos,0%))}
+input::-webkit-slider-thumb{appearance:none;width:11px;height:11px;border-radius:100%;background:#ffe5cf;margin-top:-4px}
+nav{display:grid;grid-template-columns:repeat(4,1fr);margin-top:12px;gap:8px 12px}
+nav button{text-align:left;padding:8px 5px 5px;border-top:2px solid var(--edge);font-size:clamp(14px,1.45vw,18px)}
+nav b{margin-right:8px;color:#b6a075}
+nav button[aria-pressed=true]{border-color:var(--hot)}
+nav button[aria-pressed=true] b,nav button:hover b{color:#f4c985}
+#route{position:absolute;top:3%;left:2%;width:13%;max-width:146px;pointer-events:none;background:#0b161bca;border:1px solid #fff4d548;color:#fff4d9;border-radius:4px;padding:.65% 0 .45%;text-align:center;backdrop-filter:blur(4px)}
+#route[hidden]{display:none}
+#route svg{display:block;width:100%;margin:0 auto}
+#speed{font:600 clamp(13px,1.9vw,23px)/1.2 ui-monospace,monospace;font-variant-numeric:tabular-nums}
+#unit{font-size:clamp(8px,.86vw,12px);color:#e8c996}
+#route polyline,#route path,#route line{fill:none;stroke-linecap:round;stroke-linejoin:round}
+#route svg text{font:700 8px system-ui;fill:#edd5a5;letter-spacing:1px}
+#route circle{stroke:#dfc182;fill:#152023}
+#route .lit{fill:#ffce66;stroke:#ffedc5}
+#hands{position:absolute;top:3%;right:2%;display:grid;grid-template-columns:repeat(2,1fr);gap:4px;pointer-events:none}
+#hands[hidden]{display:none}
+#hands div{min-width:5.2em;line-height:1.55;border-top:2px solid currentColor;text-align:center;padding:4px 5px;color:#90e6ef;background:#0b161bd6;font-size:clamp(10px,1.22vw,14px)}
+#hands div+div{color:#ffd27f}
+#hands span{display:block;font:600 .76em ui-monospace,monospace;text-transform:uppercase;letter-spacing:.1em}
+#hands strong{color:white;font-weight:550}
+#hands div[data-phase="2"]{background:#85431df2}
+#hands div[data-phase="0"]{opacity:.79}
+#hands div[data-phase="1"]{background:#15302ee6}
+#lp,#rp{stroke:#f9f2d6}
+#route #lp{fill:#4cd8e9}#route #rp{fill:#ffb94b}
+@media(min-width:671px) and (max-width:885px){.cue span{font-size:12px}.cue{gap:7px}.controls{gap:2px}}
+
+#route #loc{fill:#fff;stroke:#0b151b}
+@media(max-width:670px){
+ #route{width:15%}#unit{display:block}
+ nav{grid-template-columns:repeat(2,1fr)}
+ main{width:96vw}header{gap:8px}small{display:none}a{font-size:12px}
+ .cue{display:grid;grid-template-columns:1fr auto;gap:5px;padding:12px 9px 7px}
+ .cue span{grid-row:2;grid-column:1/-1;min-height:38px}
+ .controls{grid-row:1;grid-column:2;gap:5px}
+ nav{gap:6px}nav button{white-space:normal;align-self:stretch;font-size:13px;padding:9px 3px}nav b{display:block;margin-bottom:5px}
+}
+</style>
+<main>
+<header><small>THALASSA</small><h1>Koruna větrů</h1><a href="/examples/thalassa/?training=2">Hrát v aréně ↗</a></header>
+<figure>
+<video muted playsinline preload="auto" aria-label="Let na řetězech"></video>
+<div id="route" hidden aria-label="Rychlost a dráha letu shora">
+  <span id="speed">0</span> <span id="unit">km/h</span>
+  <svg viewBox="0 0 96 120" aria-hidden="true">
+    <text x="48" y="12" text-anchor="middle">STRÁŽCE</text>
+    <path d="M37 18 H59" stroke="#f1ca7e" stroke-width="3"/>
+    <g id="grips"></g>
+    <path d="M34 113 H62" stroke="#bfd3ca" stroke-width="2"/>
+    <polyline id="plan" stroke="#c5dad8" stroke-opacity=".5" stroke-dasharray="2 4" stroke-width="1.5"/>
+    <polyline id="trail" stroke="#75efdc" stroke-width="2.6"/>
+    <line id="line" stroke="#79edff" stroke-width="2.1"/>
+    <line id="line2" stroke="#ffbd56" stroke-width="2.1"/>
+    <circle id="lp" r="2.6"/><circle id="rp" r="2.6"/>
+    <circle id="loc" r="3.3"/>
+  </svg>
+</div>
+<div id="hands" hidden><div id="left"><span>Levý</span><strong>Volný</strong></div><div id="right"><span>Pravý</span><strong>Volný</strong></div></div>
+<input type="range" min="0" max="1000" value="0" aria-label="Pozice v ukázce">
+</figure>
+<div class="cue">
+<b id="action">Q + E</b><span id="hint">Příprava ke skoku</span>
+<div class="controls">
+<button id="play" aria-label="Přehrát" title="Mezerník">▶</button>
+<button id="rate" title="Rychlost vůči hře">1×</button>
+<button id="loop" aria-pressed="false" title="Opakovat vybranou ukázku">↻ Opakovat</button>
+</div>
+</div>
+<nav aria-label="Ukázky letu">
+<button aria-pressed="true"><b>01</b>Přehoz v letu</button>
+<button aria-pressed="false"><b>02</b>Slalom</button>
+<button aria-pressed="false"><b>03</b>Čtyři brány</button>
+<button aria-pressed="false"><b>04</b>Úder Strážce</button>
+<button aria-pressed="false"><b>05</b>Návrat háku</button>
+<button aria-pressed="false"><b>06</b>Simulace VR</button>
+<button aria-pressed="false"><b>07</b>Sek v otočce</button>
+<button aria-pressed="false"><b>08</b>Celá aréna</button>
+</nav>
+</main>
+<script type="module">
+const $=q=>document.querySelector(q);
+const film=$('video'),tabs=[...document.querySelectorAll('nav button')],slider=$('input');
+const transfer=[
+  [-72,'START','Namiř levý hák na sloup.'],
+  [0,'LEVÝ HÁK','Odraz a tah doleva.'],
+  [96,'PŘEHOZ','Levý hák se vrací, pravý už táhne.'],
+  [132,'OBLOUK','Tah pravého řetězu mění směr letu.'],
+  [208,'NAVÍJENÍ','Levý drží Strážce. Pravý se vrací.'],
+  [260,'VOLNO','Pravý hák je zpět v ruce.'],
+  [266,'OBA HÁKY','Druhý úchyt brzdí nálet.'],
+  [402,'−10 HP','Sek po přitažení.']
+];
+// Cue times use the 144 Hz simulation clock from the Rust recording.
+const clips=[
+  ['prehoz',72,transfer,'prehoz'],
+  ['slalom',72,[[-72,'JIŽNÍ TERASA','Zaměř pravý sloup.'],[0,'VPRAVO','Jeden hák stačí k rozletu.'],[104,'VLEVO','Pusť pravý a chyť levý sloup.'],[264,'VPRAVO','Proleť nad obloukem.'],[382,'VLEVO','Srovnej nálet před Strážcem.'],[488,'STRÁŽCE','Zachyť se za rameno.'],[570,'BRZDA','Obě ruce přitahují k hrudi.']],'slalom'],
+  ['brany',72,[[-72,'ROZLET','Namiř na oba protější sloupy.'],[0,'I','Oba háky tě zvednou z terasy.'],[122,'PUSTIT','Letíš dál setrvačností.'],[184,'II','Druhá dvojice tě vytáhne výš.'],[256,'PUSTIT','Uvolni háky včas před další branou.'],[324,'III','Překonej vrchol oblouku.'],[362,'PÁD','Pusť se a nech se stáhnout dolů.'],[452,'IV','Zachyť se těsně nad nádvořím.'],[554,'PUSTIT','Nech si rychlost na sek.'],[636,'−24 HP','Zásah v plné rychlosti.']],'brany'],
+  ['strazce',48,[[-72,'STRÁŽCE','Na nádvoří má prostor k ústupu.'],[330,'VÝPAD','Strážce se vrací k hráči.'],[641,'NÁPŘAH','Připrav skok nebo zvedni štít.'],[835,'ÚDER','Vlna se šíří po zemi.']]],
+  ['prehoz',72,transfer,'prehoz',1.64,2.61],
+  ['prehoz-vr',72,transfer,'prehoz'],
+  ['nalet',36,[[-72,'START','Zamiř mezi sloupy.'],[0,'Q + E','Oba řetězy tě táhnou vzhůru.'],[144,'PUSTIT','Pusť oba háky a leť setrvačností.'],[217,'X','Sekni těsně před kontaktem.'],[241,'−24 HP','Zásah v plné rychlosti.']]],
+  ['koruna',48,[[-72,'KORUNA VĚTRŮ','Rozloha arény přibližně 280 × 288 m.'],[247,'ARKÁDY','138 arkád se společnou geometrií.'],[524,'NÁDVOŘÍ','Chytit se můžeš i neoznačeného kamene.']]]
+];
+let index=0,repeat=false,version=0,speed=1,track=[],points=[],zoom=1,ending=false;
+const sources=new Map(),routes=new Map();
+const rate=()=>speed*(clips[index][1]===36?2:1);
+const origin=()=>clips[index][4]??0;
+const duration=()=>((clips[index][5]??film.duration)-origin())||1;
+const set=(q,props)=>{const el=typeof q==='string'?$(q):q;for(const [k,v] of Object.entries(props))el.setAttribute(k,v)};
+const map=(x,z)=>[48+x*zoom,21+z*zoom];
+function route(data){
+  track=data;
+  $('#hands').hidden=$('#route').hidden=!track.length;
+  if(!track.length)return;
+  zoom=91/track[0][1];
+  points=data.map(([x,z])=>map(x,z));
+  set('#plan',{points:points.join(' ')});
+  const anchors=new Map();
+  for(const row of data)for(const h of row[6]){
+    if(h&&h[2]===1&&h[1]>0)anchors.set(h.join(),h);
+  }
+  $('#grips').replaceChildren();
+  for(const [x,z] of anchors.values()){
+    const circle=document.createElementNS('http://www.w3.org/2000/svg','circle');
+    const [cx,cy]=map(x,z);set(circle,{cx,cy,r:zoom>.02?4.7:2.9});
+    $('#grips').append(circle);
+  }
+}
+function telemetry(tick){
+  if(!track.length)return;
+  const n=Math.max(0,Math.min(track.length-1,Math.floor((tick+72)/2)));
+  const [x,y]=points[n];
+  $('#speed').textContent=String(Math.round(track[n][2]*.036));
+  set('#loc',{cx:x,cy:y});set('#trail',{points:points.slice(0,n+1).join(' ')});
+  track[n][6].forEach((tip,h)=>{
+    const phase=tip?.[2]??0;
+    const hand=h?$('#right'):$('#left');
+    hand.dataset.phase=phase;
+    hand.lastElementChild.textContent=['Volný','Drží','Vrací se'][phase];
+    const [a,b]=tip?map(tip[0],tip[1]):[x,y];
+    set(h?'#line2':'#line',{x1:x,y1:y,x2:a,y2:b,opacity:Number(!!tip),'stroke-dasharray':phase===2?'2 3':'none'});
+    set(h?'#rp':'#lp',{cx:a,cy:b,opacity:Number(!!tip)});
+  });
+}
+function refresh(){
+  const time=film.currentTime;
+  const tick=time*clips[index][1]*(clips[index][1]===48?3:2)-72+.001;
+  const cue=clips[index][2].filter(([start])=>start<=tick).at(-1);
+  $('#action').textContent=cue[1];$('#hint').textContent=cue[2];
+  telemetry(tick);
+  const fraction=Math.min(1,Math.max(0,(time-origin())/duration()));
+  slider.value=fraction*1000;slider.style.setProperty('--pos',fraction*100+'%');
+  $('#play').textContent=film.paused?'▶':'Ⅱ';
+  $('#play').setAttribute('aria-label',film.paused?'Přehrát':'Pozastavit');
+  if(!film.paused&&clips[index][5]&&time>=clips[index][5]&&!ending)nextClip();
+}
+const file=async name=>{const r=await fetch(name);if(!r.ok)throw Error(r.status);return r};
+async function show(n){
+  const token=++version;
+  film.pause();
+  try{
+    const [name,,,path]=clips[n];
+    if(!sources.has(name))sources.set(name,file(name+'.mp4').then(r=>r.blob()).then(b=>URL.createObjectURL(b)));
+    if(path&&!routes.has(path))routes.set(path,file(path+'.json').then(r=>r.json()));
+    const [url,data]=await Promise.all([sources.get(name),path?routes.get(path):[]]);
+    if(token!==version)return;
+    const slow=!!clips[n][4];
+    if(slow||clips[index][4])speed=slow ? .25 : 1;
+    index=n;
+    tabs.forEach((b,k)=>b.setAttribute('aria-pressed',String(k===n)));
+    $('header a').href='/examples/thalassa/?training=2'+(n===1||n===2?'&route=south':'');
+    $('header a').textContent=n===1||n===2?'Hrát z jižní terasy ↗':'Hrát v aréně ↗';
+    route(data);
+    film.src=url;
+    film.muted=true;
+    film.currentTime=origin();
+    applySpeed();
+    ending=false;
+    refresh();
+    await film.play();
+  }catch(e){
+    if(token===version && e.name!=='AbortError'&&e.name!=='NotAllowedError')$('#hint').textContent='Video se nepodařilo načíst.';
+  }
+}
+function toggle(){if(film.paused)film.play();else film.pause()}
+function nextClip(){ending=true;show(repeat?index:(index+1)%clips.length)}
+film.onended=nextClip;
+film.onplay=film.onpause=film.onseeked=film.ontimeupdate=film.onloadedmetadata=refresh;
+if(film.requestVideoFrameCallback){
+  const next=()=>{refresh();film.requestVideoFrameCallback(next)};
+  film.requestVideoFrameCallback(next);
+}
+film.onclick=$('#play').onclick=toggle;
+$('#loop').onclick=()=>$('#loop').setAttribute('aria-pressed',String(repeat=!repeat));
+function applySpeed(){
+  film.playbackRate=rate();
+  $('#rate').textContent=String(speed).replace('.',',')+'×';
+}
+$('#rate').onclick=()=>{speed=speed===1 ? .5 : speed===.5 ? .25 : 1;applySpeed()};
+slider.oninput=()=>{if(film.duration){film.currentTime=origin()+duration()*slider.value/1000;refresh()}};
+tabs.forEach((b,k)=>b.onclick=()=>show(k));
+document.addEventListener('keydown',e=>{
+  if(e.target===slider||e.metaKey||e.ctrlKey||e.altKey)return;
+  if(e.code==='Space'){e.preventDefault();toggle()}
+  if(['ArrowLeft','ArrowRight'].includes(e.code)){
+    e.preventDefault();film.pause();
+    const t=film.currentTime+(e.code==='ArrowRight'?1:-1)/clips[index][1];
+    film.currentTime=Math.max(origin(),Math.min(origin()+duration(),t));
+  }
+  if(/^[1-8]$/.test(e.key))show(+e.key-1);
+});
+const start=Number(new URLSearchParams(location.search).get('shot'))-1;
+show(clips[start]?start:0);
+</script>
+</html>

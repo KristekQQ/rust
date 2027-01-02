@@ -103,11 +103,12 @@ impl TrackedController {
         pressed: bool,
         dt: f32,
     ) -> Result<CutReport, String> {
-        self.update_timed_with_speed(scene, pose, pressed, dt, None, true)
+        self.update_timed_with_speed(scene, pose, pressed, dt, None, true, Mat4::IDENTITY)
     }
 
     /// Player-owned tracking supplies its measured grip speed; standalone callers
     /// retain the controller's original measurement through `update_timed`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn update_timed_with_speed(
         &mut self,
         scene: &mut SceneManager,
@@ -116,6 +117,7 @@ impl TrackedController {
         dt: f32,
         speed: Option<f32>,
         mesh_cuts: bool,
+        reference: Mat4,
     ) -> Result<CutReport, String> {
         let Some(id) = self.id else {
             return Ok(CutReport::default());
@@ -130,7 +132,7 @@ impl TrackedController {
             self.reset(scene);
             return Ok(CutReport::default());
         };
-        if !valid_pose(pose) {
+        if !valid_world_pose(pose, reference) {
             self.reset(scene);
             return Err("Tracked pose must be a finite rigid transform within 100m".into());
         }
@@ -562,7 +564,23 @@ fn midpoint(sample: Sample) -> Vec3 {
 }
 
 pub(crate) fn valid_pose(pose: Mat4) -> bool {
-    if !pose.is_finite() || pose.w_axis.truncate().abs().max_element() > 100. {
+    valid_world_pose(pose, Mat4::IDENTITY)
+}
+
+/// The 100 m guard applies in the physical tracking space. The locomotion
+/// transform itself may be anywhere on the map. Its basis is orthonormal.
+pub(crate) fn valid_world_pose(pose: Mat4, reference: Mat4) -> bool {
+    let v = (pose.w_axis - reference.w_axis).truncate();
+    let local = Vec3::new(
+        v.dot(reference.x_axis.truncate()),
+        v.dot(reference.y_axis.truncate()),
+        v.dot(reference.z_axis.truncate()),
+    );
+    local.is_finite() && local.abs().max_element() <= 100. && rigid_pose(pose)
+}
+
+pub(crate) fn rigid_pose(pose: Mat4) -> bool {
+    if !pose.is_finite() {
         return false;
     }
     let axes = [

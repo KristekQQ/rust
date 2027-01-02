@@ -1,3 +1,4 @@
+/// <reference lib="esnext.disposable" />
 import type * as wasm from "../pkg/webgpu_wasm.js";
 
 export type Vector3 = readonly [number, number, number];
@@ -279,6 +280,8 @@ export interface MeleeState {active:number; id:number; phase:string; kills:numbe
 /** Commands to the Rust SceneManager. Contains no JS scene or animation state. */
 export class Scene {
     spriteState(key: number): SpriteState | null;
+    bindAttackDuel(definition:DuelDefinition|ColonyDefinition):{step(seconds:number):DuelState;playFrame(seconds:number,rate?:number):DuelState;setHitEffects(hunter:boolean,boss:boolean):void;debugShapes(mask:number,width:number,height:number,x?:number,y?:number):DuelShapes;dispose():void};
+    bindAttack(actor:ModelObject,effect:ModelObject|null,definition:AttackDefinition):{rebind(effect:ModelObject|null,definition:AttackDefinition):void;sample(seconds:number,clock?:number,portrait?:boolean,seed?:number):void;hitPoints(seconds:number):number;barrier(seconds:number):number;dispose():void};
     configureRim(options:RimOptions|null):void;
     rimInput(input:RimInput):void;
     readonly rimState:RimState|null;
@@ -501,10 +504,17 @@ export interface WebXRHost extends EventTarget {
     readonly lastError?: unknown;
     isSupported(): Promise<boolean>;
     /** Call directly from a click. Requires WebGL backend and secure context. */
-    enter(options?: {resolutionScale?:number;fixedFoveation?:number;sceneFoveation?:boolean;webglPresentation?:'canvas-transfer'|'shared-framebuffer';presentationDiagnostics?:boolean}): Promise<void>;
+    enter(options?: {resolutionScale?:number;depthFar?:number;targetFrameRate?:number;fixedFoveation?:number;sceneFoveation?:boolean;webglPresentation?:'canvas-transfer'|'shared-framebuffer';presentationDiagnostics?:boolean}): Promise<void>;
     /** Opt-in bounded WebGL-only CPU/query diagnostics; application intervals, not GPU busy/compositor time. */
     readonly presentationProfile: unknown|null;
     readonly presentationMode: 'canvas-transfer'|'shared-framebuffer'|'webgpu';
+    /** Tracked RIM worker transport. Completed jobs have reached the Rust result validator. */
+    readonly physicsWorkerStatus: {
+        status: 'disabled'|'starting'|'ready'|'fallback';
+        jobsSent: number;
+        jobsCompleted: number;
+        error?: string;
+    };
     /** Experimental owned-texture FFR. Configured/calls do not prove hardware shading reduction. */
     readonly sceneFoveation: {status:string;level?:number;calls?:number;failures?:number;trackedTextures?:number;error?:string|null;rollbackError?:string|null;hardwareEffect?:string};
     setSceneFoveation(level:number):void;
@@ -553,11 +563,120 @@ export type Engine = Readonly<RawEngine & {
 export function initEngine(canvas: HTMLCanvasElement, options?: { backend?: "auto" | "webgl"; profiling?: boolean }): Promise<Engine>;
 
 /** Aurelia scene-authored Rust simulation. JSON collision data is exported offline. */
+export type RimSkill =
+    | {kind:'nextHit';bonus:number}
+    | {kind:'permanent';multiplier:number}
+    | {kind:'timed';multiplier:number;seconds:number};
+export interface RimLoadouts {
+    activeCharacter:string;
+    characters:Record<string,{hooks:string;weapon:string;skills:{a:string;b:string}}>;
+    hooks:Record<string,{shotMps:number;returnMps:number;wallRatio:number;accelerationScale:number;rampSeconds:number}>;
+    weapons:Record<string,{body:number;dive:number;critical:number;diveCritical:number;ranged:number;rangedCritical:number}>;
+    skills:Record<string,RimSkill>;
+}
+export interface DuelHunter {
+    hero:ModelObject;blades:[ModelObject,ModelObject];ropes:[ModelObject,ModelObject];feedback:ModelObject;
+}
+export interface ColonyDefinition {
+    queen:ModelObject;pool:ModelObject;pulse:ModelObject;
+    guards:ModelObject[];nurses:ModelObject[];links:ModelObject[];hunters:DuelHunter[];
+    /** Per nurse. Interval and cooldown in seconds, range in scene units. */
+    nurseHeal?:{hp:number;interval:number;pulses:number;cooldown:number;range:number};
+    hunterColors:readonly [Vector3,Vector3,Vector3,Vector3];
+    scenery:{shapes:RimOptions['shapes'];anchors:Vector3[]};
+    loadout:RimLoadouts;chains:boolean;seed:number;radius:number;heroHp:number;bossHp:number;
+}
+export interface DuelDefinition {
+    /** Optional static convex scene. Anchors are aim hints, never guaranteed hits. */
+    scenery?:{shapes:RimOptions['shapes'];anchors:Vector3[];blocks?:{model:ModelObject;pool:ModelObject[];first:number;count:number;at:Vector3}[]};
+    /** Enable the shared left-hand nape defense. The weapon must stay on the right wrist. */
+    handThrow?:boolean;
+    /** Additional hunters. Supply zero, one or three. bossHp is the solo value. */
+    partners?:DuelHunter[];
+    /** Four sRGB byte triplets for the team costumes, in player order. */
+    hunterColors?:readonly [Vector3,Vector3,Vector3,Vector3];
+    /** Single partner shorthand. */
+    partner?:DuelHunter;
+    boss:ModelObject;hero:ModelObject;weapon:AttackDefinition['weapon'];
+    weaponModel?:AttackDefinition['weaponModel'];
+    blades:[ModelObject,ModelObject];
+    /** Two separate chain rigs, each with a root and 48 links. */
+    ropes:[ModelObject,ModelObject];pulse:ModelObject;feedback:ModelObject;seal:ModelObject;
+    loadout:RimLoadouts;chains:boolean;seed:number;radius:number;heroHp:number;bossHp:number;
+    moves:{id:string;clip:AttackDefinition['clip'];effect:ModelObject|null;damage:number;range:number;cooldown:number}[];
+}
+/** Optional projected debug layers. Bits 1 bodies, 2 anchors, 4 weapons, 8 skills, 16 AABB, 32 BVH. */
+export interface DuelShapes {
+    paths:[string,string,string][];
+    trace:[number,number,number,number,number]|null;pick:boolean;
+    measure:[number,number,number]|null;
+}
+export interface DuelState {
+    colony?:{nurses:number;guards:number;guardMaxHp:number;nurseMaxHp:number;rate:number;healed:number;casting:number;recentHeal:number;nextReady:number;vaults:number;topHits:number;turns:number;counterHits:number};
+    wide:{target:Vector3;span:number;yaw:number;tilt:number};
+    buildingHooks:number;
+    team?:{hp:number;hits:number;weakHits:number;charge:boolean;empower:boolean;hookUses:number;position:Vector3}[];
+    focusHunter:number;bossTarget?:number;bossMax:number;
+    time:number;round:number;over:number;hero:number;boss:number;shield:number;charge:boolean;empower:boolean;
+    brace:number;opening:boolean;early:number;dashes:number;airHits:number;airHit:number|null;
+    grip:number|null;grips:(number|null)[];gripAge:number;grippedSeal:boolean;speed:number;tugging:boolean;tugs:number;escaping:boolean;escapes:number;
+    action:string;heroAction:string;arc:number;cables:['idle'|'out'|'attached'|'back',number,number][];phase:number;heroHits:number;bossHits:number;destroyedBlocks:number;weakHits:number;weakHit:boolean;hookUses:number;dodgeCount:number;grappling:boolean;
+    hunter:Vector3;target:Vector3;span:number;yaw:number;nape:number;slow:number;hurt:number;cut:number;bank:number;tilt:number;
+    wipe:number;lettering:[right:boolean,scale:number,opacity:number]|null;
+    quip:[right:boolean,scale:number,opacity:number]|null;
+    retort:[right:boolean,scale:number,opacity:number]|null;
+}
+export interface AttackDefinition {
+    weapon:'doubleAxe'|'hookAxe'|'staff'|'sword'|'tachi';
+    /** A separate rigid model in metres, with its origin at the upper hand, +Y toward the tip and +X toward the edge. */
+    weaponModel?:ModelObject;
+    initial?:{hp:number;maxHp:number;shield?:number;shieldLeft?:number};
+    clip:{
+        keys:{t:number;hip:[number,number,number,number];torso:[number,number,number,number];grip:Vector3;balance?:Vector3;axis:Vector3;left:[number,number,number,number];right:[number,number,number,number]}[];
+        strikes:{start:number;at:number;end:number;kind:'slam'|'slash'|'thrust'|'cast'|'heal'|'ward'|'bolt'|'nova'|'meteor';strength:number;points?:number;seconds?:number}[];
+        flight?:[number,number,number];
+    }
+}
+/** Optional tracked encounters use the same rigs, authored clips and collisions as a spectator duel. */
+export interface TrackedHud {
+    bars: [SceneObject,SceneObject][];
+    /** Each hand supplies beam/dot pairs for ready, busy and miss, in that order. */
+    pointers: [SceneObject,SceneObject,SceneObject,SceneObject,SceneObject,SceneObject][];
+    skills: [SceneObject,SceneObject];
+}
+export interface TrackedOpponent {
+    weapon: DuelDefinition['weapon'];
+    weaponModel?: ModelObject;
+    seal: ModelObject;
+    moves: DuelDefinition['moves'];
+    hp: number;
+    radius: number;
+    blocks?: NonNullable<DuelDefinition['scenery']>['blocks'];
+}
 export interface RimOptions {
+ duel?:{warden:SceneObject;shield:SceneObject;pistol:SceneObject;ropes:[SceneObject,SceneObject];pulse:SceneObject;origin:Vector3;
+   scale?:number;checkpoints?:Vector3[];
+   tracked?:TrackedOpponent;
+   colony?:Pick<ColonyDefinition,'guards'|'nurses'|'links'|'pool'|'nurseHeal'>&{hp:number};
+   xrHud?:TrackedHud;
+   /** Start beside a passive, repeatable grapple target. Excludes patrol and checkpoints. */
+   trainingSpawn?:Vector3;
+   /** Enable winched swinging on scenery. Points are hints, never through-wall anchors. */
+   swingTargets?:Vector3[];
+   court?:[number,number,number,number];
+   streetGrid?:[number,number,number,number,number];
+   /** Instance and its authored [x, vertical scale, z] in a destructible city. */
+   cityBlocks?:[SceneObject,Vector3][];
+   loadouts?:RimLoadouts;
+   patrol?:{throne:Vector3;seated:SceneObject;far:SceneObject;guards:{model:SceneObject;far:SceneObject;position:Vector3;hunter:boolean}[]}};
+ /** Movement and swords only. Supply empty enemy, effect, HUD and navigation pools. */
+ practice?:boolean;
  enemies:{model:ModelObject;kind:string;height:number;offset:Vector3;scale:Vector3}[];
  swords:[SceneObject,SceneObject];bolts:SceneObject[];beams:SceneObject[];charges:SceneObject[];healthBars?:[SceneObject,SceneObject][];healthDrops?:[SceneObject,SceneObject,SceneObject][]|null;stagePanel?:SceneObject|null;/** Optional Rust-owned ground shadow blobs, one per enemy when supplied. */blobShadows?:SceneObject[]|null;hud:SceneObject[];marker:SceneObject;
  shapes:{bounds:{minX:number;maxX:number;minY:number;maxY:number;minZ:number;maxZ:number};planes:{x:number;y:number;z:number;d:number}[]}[];
  obstacles:[number,number,number,number][];
 }
-export interface RimInput{start?:boolean;pause?:boolean;reset?:boolean;movement?:[number,number];sprint?:boolean;aim?:boolean;dash?:boolean;slash?:number;look?:[number,number];teleport?:Vector3;death_mode?:'cut'|'dissolve';stress_count?:number}
-export interface RimState{stressModels:number;blade:{contactSamples:number;hits:number;slowSamples:number;discontinuities:number;maxSpeedForFrame:number};active:boolean;paused:boolean;health:number;dead:boolean;wave:number;completedWaves:number;wavePopulation:[number,number,number];healthDrops:{healAmount:number;spawned:number;collected:number;healed:number;active:{slot:number;ground:Vector3;position:Vector3;remaining:number}[]};kills:number;deaths:number;player:{position:{x:number;y:number;z:number};yaw:number;pitch:number;aiming:boolean;target:Vector3|null;jump:{active:boolean;count:number};dash:{active:boolean;count:number};stamina:{value:number;max:number}};frame:{simulation:number;visual:number};enemies:{id:number;slug:string;position:Vector3;height:number;hp:number;maxHp:number;phase:number;shotTimer:number;plasma:number}[];projectiles:{active:number;fired:number;reflected:number;hitEnemies:number;blockedWorld:number;bolts:{position:Vector3;velocity:Vector3;friendly:boolean}[]};cuts:{motion:{id:number;age:number;direction:Vector3;distance:number}[];queued:number;pending:number;pieces:number;errors:number;preparedTriangles:number;stagedVertices:number;staging:number;stagedMeshes:number;commits:number;stageMs:number;stageMaxMs:number};xr:boolean}
+export interface RimInput{hook?:[number,boolean];swap?:number;guard?:boolean;wake?:boolean;start?:boolean;pause?:boolean;reset?:boolean;movement?:[number,number];sprint?:boolean;aim?:boolean;dash?:boolean;slash?:number;look?:[number,number];teleport?:Vector3;death_mode?:'cut'|'dissolve';stress_count?:number}
+export interface RimGuardHealth{id:number;hunter:boolean;hp:number;maxHp:number}
+export interface RimState{duel?:{skills:{charged:boolean;empowered:boolean;impact:boolean};character:string;weapon:string;shotMps:number;returnMps:number;hooks:[Vector3|null,Vector3|null];returning:[boolean,boolean];bossPosition:Vector3;bossTravel:number;bossScale:number;destroyedBlocks:number;anchor:Vector3|null;assist:[boolean,boolean];swinging:boolean;speed:number;dive:boolean;shield:boolean;pistol:boolean;guard:boolean;awake:boolean;hp:number;maxHp:number;windup:boolean;feedback:string;falls:number;checkpoint:number;
+    patrol?:{phase:'throne'|'leap'|'battle';remaining:number;total:number;near:number;bossNear:boolean;guards:Vector3[];focus:RimGuardHealth|null;health:RimGuardHealth[];target:{distance:number;angle:number}|null}|null}|null;practice:boolean;timeScale:number;stressModels:number;blade:{contactSamples:number;hits:number;slowSamples:number;discontinuities:number;maxSpeedForFrame:number};active:boolean;paused:boolean;health:number;dead:boolean;wave:number;completedWaves:number;wavePopulation:[number,number,number];healthDrops:{healAmount:number;spawned:number;collected:number;healed:number;active:{slot:number;ground:Vector3;position:Vector3;remaining:number}[]};kills:number;deaths:number;player:{position:{x:number;y:number;z:number};yaw:number;pitch:number;aiming:boolean;target:Vector3|null;jump:{active:boolean;count:number};dash:{active:boolean;count:number};stamina:{value:number;max:number}};frame:{simulation:number;visual:number};enemies:{id:number;slug:string;position:Vector3;height:number;hp:number;maxHp:number;phase:number;shotTimer:number;plasma:number}[];projectiles:{active:number;fired:number;reflected:number;hitEnemies:number;blockedWorld:number;bolts:{position:Vector3;velocity:Vector3;friendly:boolean}[]};cuts:{motion:{id:number;age:number;direction:Vector3;distance:number}[];queued:number;pending:number;pieces:number;errors:number;preparedTriangles:number;stagedVertices:number;staging:number;stagedMeshes:number;commits:number;stageMs:number;stageMaxMs:number};xr:boolean}

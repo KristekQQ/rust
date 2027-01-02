@@ -19,7 +19,8 @@ struct Uniforms {
     light_color: [f32; 4],
     // strength, final output flag, width, height; all fields are 16-byte aligned.
     params: [f32; 4],
-    mask_params: [f32; 4],
+    // Per-effect data. Reflection mask UV transform or final FXAA focus.
+    effect_params: [f32; 4],
     shadow_view_projection: [[f32; 4]; 4],
     volume_params: [f32; 4],
     environment_center: [f32; 4],
@@ -205,7 +206,14 @@ impl FinalPostprocessDraw<'_> {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct FocusGrade {
+    pub params: [f32; 4],
+    pub stroke: [f32; 4],
+}
+
 pub struct PostProcessor {
+    pub(super) fxaa_focus: FocusGrade,
     ssr_resolution_scale: f32,
     ssr_region: Option<(Vec3, Vec3)>,
     ssr_work: [f64; 2],
@@ -256,7 +264,8 @@ impl PostProcessor {
             label: Some(descriptor.name),
             source: wgpu::ShaderSource::Wgsl(
                 format!(
-                    "{}\n{}",
+                    "{}\n{}\n{}",
+                    include_str!("manga_cut.wgsl"),
                     descriptor.shader_source,
                     if super::platform::modern_gpu(device) {
                         include_str!("postprocess_depth_native.wgsl")
@@ -551,6 +560,7 @@ impl PostProcessor {
         Self {
             ssr_resolution_scale: 1.0,
             ssr_region: None,
+            fxaa_focus: FocusGrade::default(),
             ssr_work: [0.0; 2],
             ssr_target: None,
             ssr_layout,
@@ -1380,11 +1390,15 @@ impl PostProcessor {
         }
         let _scope = super::profiler::cpu_scope("postprocess.encode");
         let shadow_matrix = crate::render_math::shadow_view_projection(light_position);
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("postprocess chain"),
-        });
+        // A single final effect (e.g. FXAA in XR) is encoded by the overlay
+        // pass. Only allocate a separate encoder for actual intermediate work.
+        let mut encoder = None;
+        let new_encoder = || {
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("postprocess chain"),
+            })
+        };
         let mut final_draw = None;
-        let mut encoded_passes = 0;
         for (index, step) in targets.plan.steps.iter().enumerate() {
             let effect = &self.effects[step.effect];
             let uniforms = Uniforms {
@@ -1406,14 +1420,31 @@ impl PostProcessor {
                     targets.scene.width as f32,
                     targets.scene.height as f32,
                 ],
-                mask_params: self.reflection_mask.params,
+                effect_params: if effect.name == "fxaa" {
+                    if !xr_rendering && index + 1 == active_count {
+                        self.fxaa_focus.params
+                    } else {
+                        [0.; 4]
+                    }
+                } else {
+                    self.reflection_mask.params
+                },
                 shadow_view_projection: shadow_matrix.to_cols_array_2d(),
-                volume_params: [
-                    if shadows_enabled { 1.0 } else { 0.0 },
-                    self.volume_density,
-                    24.0,
-                    self.volume_exposure,
-                ],
+                // FXAA never samples participating media. Its final desktop
+                // pass can bind the projected tip trail or contact and axis here.
+                volume_params: if effect.name == "fxaa"
+                    && !xr_rendering
+                    && index + 1 == active_count
+                {
+                    self.fxaa_focus.stroke
+                } else {
+                    [
+                        if shadows_enabled { 1.0 } else { 0.0 },
+                        self.volume_density,
+                        24.0,
+                        self.volume_exposure,
+                    ]
+                },
                 environment_center: self
                     .environment_center
                     .extend(if self.environment_view.is_some() {
@@ -1471,7 +1502,7 @@ impl PostProcessor {
                     rect[2] as f64 * rect[3] as f64,
                     trace.width as f64 * trace.height as f64,
                 ];
-                encoded_passes += 1;
+                let encoder = encoder.get_or_insert_with(new_encoder);
                 let stamp = super::profiler::stamp("ssr.trace");
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("SSR half-resolution trace"),
@@ -1534,7 +1565,7 @@ impl PostProcessor {
                 });
                 continue;
             }
-            encoded_passes += 1;
+            let encoder = encoder.get_or_insert_with(new_encoder);
             let stamp = super::profiler::stamp(effect.name);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some(effect.name),
@@ -1564,7 +1595,7 @@ impl PostProcessor {
             active_count + usize::from(self.ssr_target.is_some() && self.ssr_enabled());
         (
             self.last_pass_count,
-            (encoded_passes > 0).then(|| encoder.finish()),
+            encoder.map(wgpu::CommandEncoder::finish),
             final_draw,
         )
     }

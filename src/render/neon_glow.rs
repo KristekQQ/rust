@@ -257,7 +257,17 @@ impl NeonGlow {
     ) {
         let key = (color_format, depth_format);
         self.pipelines.entry(key).or_insert_with(|| {
-            let shader = device.create_shader_module(wgpu::include_wgsl!("neon_glow.wgsl"));
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("neon_glow.wgsl"),
+                source: wgpu::ShaderSource::Wgsl(
+                    concat!(
+                        include_str!("dissolve.wgsl"),
+                        "\n",
+                        include_str!("neon_glow.wgsl")
+                    )
+                    .into(),
+                ),
+            });
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("neon glow pipeline layout"),
                 bind_group_layouts: &[Some(&self.layout)],

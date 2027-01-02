@@ -1,0 +1,54 @@
+{
+  "activeCharacter": "hunter",
+  "characters": {
+    "hunter": {
+      "hooks": "standard",
+      "weapon": "blade",
+      "skills": { "a": "charge", "b": "empower" }
+    },
+    "vanguard": {
+      "hooks": "heavy",
+      "weapon": "cleaver",
+      "skills": { "a": "surge", "b": "charge" }
+    }
+  },
+  "hooks": {
+    "standard": {
+      "shotMps": 232,
+      "returnMps": 160,
+      "wallRatio": 3,
+      "accelerationScale": 0.67,
+      "rampSeconds": 0.09
+    },
+    "heavy": {
+      "shotMps": 210,
+      "returnMps": 145,
+      "wallRatio": 2.6,
+      "accelerationScale": 0.8,
+      "rampSeconds": 0.12
+    }
+  },
+  "weapons": {
+    "blade": {
+      "body": 10,
+      "dive": 24,
+      "critical": 55,
+      "diveCritical": 100,
+      "ranged": 4,
+      "rangedCritical": 25
+    },
+    "cleaver": {
+      "body": 14,
+      "dive": 30,
+      "critical": 62,
+      "diveCritical": 100,
+      "ranged": 3,
+      "rangedCritical": 18
+    }
+  },
+  "skills": {
+    "charge": { "kind": "nextHit", "bonus": 20 },
+    "empower": { "kind": "permanent", "multiplier": 1.5 },
+    "surge": { "kind": "timed", "multiplier": 2, "seconds": 6 }
+  }
+}

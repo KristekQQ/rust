@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 760 322" width="760" height="322">
+  <title>ŠVIH!</title>
+  <filter id="ink" color-interpolation-filters="sRGB">
+    <feComponentTransfer>
+      <feFuncR type="discrete" tableValues="0 1"/>
+      <feFuncG type="discrete" tableValues="0 1"/>
+      <feFuncB type="discrete" tableValues="0 1"/>
+      <feFuncA type="discrete" tableValues="0 1"/>
+    </feComponentTransfer>
+  </filter>
+  <defs>
+    <path id="letters" d="
+      M32 -24 L16 -67 70 -42 130 -72 103 -26 64 -11 Z
+      M162 -7 L150 29 142 25 139 40 Q105 26 65 43 L134 70 145 87 129 131 Q79 171 -13 181 L5 152 -6 157 12 128 Q58 130 101 104 L33 81 10 65 21 29 Q72 -5 162 -7 Z
+      M165 13 L222 -4 215 10 224 7 217 111 269 -8 327 -16 302 3 312 4 222 167 171 182 180 158 Z
+      M332 -5 L398 -16 379 1 391 0 345 133 366 131 347 157 271 172 295 149 291 150 Z
+      M419 1 L475 -12 458 5 438 58 488 46 513 -6 562 -17 544 1 551 0 498 150 445 167 474 85 425 99 401 161 350 174 Z
+      M586 -7 L662 -25 631 7 644 4 563 103 532 109 Z
+      M527 122 L570 113 559 150 510 165 Z"/>
+  </defs>
+  <g filter="url(#ink)">
+  <g transform="translate(85 119) rotate(-7) skewX(-10)" stroke-linejoin="round">
+    <!-- Tapered strokes and bleeds on either edge of the brush. -->
+    <path fill="#fff" d="M-78 102L100 60 -34 75 188 26 116 38 387 -16 175 51 482 7 92 126 186 122 -50 180 42 129 -16 139 30 110Z M170 189L641 110 526 145 634 139 337 188 478 154Z"/>
+    <path fill="#000" d="M-77 108L90 67 0 97Z M-74 149L183 86 79 124Z M-41 209L332 122 131 180Z M192 192L459 128 307 176Z M400 186L650 126 571 158Z M-35 65L74 28 6 59Z"/>
+    <use xlink:href="#letters" x="6" y="9" stroke="#000" stroke-width="26"/>
+    <use xlink:href="#letters" fill="#000" stroke="#fff" stroke-width="21" paint-order="stroke"/>
+    <path fill="#fff" d="M19 150 L84 134 42 149 13 158Z M30 39 L101 14 64 30Z M73 88 L127 101 116 102Z M183 114 L182 49 188 20Z M224 136 L277 29 236 126Z M311 133 L341 45 324 110Z M387 130 L422 26 398 114Z M466 134 L516 11 479 122Z M559 70 L608 14 578 57Z M544 132L559 120 546 141Z"/>
+    <path fill="#000" d="M-40 174L49 143 22 161Z M202 187L280 164 233 183Z M349 140L381 56 366 116Z M492 169L576 147 520 167Z M563 77L638 13 602 48Z"/>
+    <path fill="white" d="M-43 186L57 167 24 179Z M253 184L476 151 352 176Z M599 136L687 101 650 126Z M570 180L607 150 595 169Z M-79 130L-52 112 -54 124Z"/>
+  </g>
+  </g>
+</svg>

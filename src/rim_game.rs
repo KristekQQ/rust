@@ -1,4 +1,11 @@
 //! Aurelia encounter and equipment simulation. Browser code only supplies input and worker messages.
+#[path = "rim_duel.rs"]
+pub mod duel;
+#[path = "rim_loadout.rs"]
+pub mod loadout;
+#[cfg(target_arch = "wasm32")]
+#[path = "rim_web_hud.rs"]
+pub(crate) mod web_hud;
 pub use crate::rim_cut_work::{CutWork, PreparedCut};
 use crate::{
     rim_movement::{Player, Shape, World},
@@ -20,6 +27,9 @@ pub struct EnemySpec {
 }
 #[derive(Deserialize)]
 pub struct Config {
+    #[serde(default)]
+    pub practice: bool,
+    pub duel: Option<duel::Setup>,
     pub enemies: Vec<EnemySpec>,
     pub swords: [u32; 2],
     pub bolts: Vec<u32>,
@@ -49,10 +59,22 @@ pub struct Input {
     pub aim: Option<bool>,
     pub dash: bool,
     pub slash: Option<usize>,
+    pub hook: Option<(usize, bool)>,
+    pub swap: Option<usize>,
+    pub guard: Option<bool>,
+    pub wake: bool,
     pub look: Option<[f32; 2]>,
     pub teleport: Option<[f32; 3]>,
     pub death_mode: Option<String>,
     pub stress_count: Option<u32>,
+}
+/// One hand's native XR grapple inputs in the current tracking space.
+#[cfg(any(target_arch = "wasm32", feature = "native-render"))]
+#[derive(Clone, Copy, Default)]
+pub struct XrGrappleInput {
+    pub grip: Option<Mat4>,
+    pub ray: Option<Mat4>,
+    pub squeeze: Option<f32>,
 }
 struct Enemy {
     spec: EnemySpec,
@@ -200,6 +222,8 @@ pub struct Game {
     obstacles: Vec<[f32; 4]>,
     corners: Vec<Vec2>,
     edges: Vec<Vec<f32>>,
+    practice: bool,
+    duel: Option<duel::Duel>,
     active: bool,
     paused: bool,
     wave: usize,
@@ -244,16 +268,78 @@ pub struct Game {
     blade_slow: u64,
     blade_breaks: u64,
     blade_speed: f32,
+    physics: crate::rim_movement::physics::Pipeline,
     xr: bool,
     pub xr_origin: Mat4,
     xr_aim: bool,
     xr_dash: bool,
+    #[cfg(any(target_arch = "wasm32", feature = "native-render"))]
+    xr_grapples_active: bool,
+    #[cfg(any(target_arch = "wasm32", feature = "native-render"))]
+    xr_landings: [Option<Vec3>; 2],
     turn_latched: bool,
     pub sim_dt: f32,
+    time_scale: f32,
+}
+/// World-space bar shared by the Aurelia waves and individual duel guards.
+fn position_health_bar(
+    scene: &mut SceneManager,
+    [background, fill]: [u32; 2],
+    eye: Vec3,
+    center: Vec3,
+    width: f32,
+    ratio: f32,
+) {
+    let yaw = (eye.x - center.x).atan2(eye.z - center.z);
+    let q = Quat::from_rotation_y(yaw);
+    let ratio = ratio.clamp(0., 1.);
+    scene.set_object_transform(
+        background,
+        center,
+        Vec3::new(0., yaw, 0.),
+        Vec3::new(width + 0.06, 0.10, 0.025),
+    );
+    scene.set_object_transform(
+        fill,
+        center + q * Vec3::new(width * (ratio - 1.) * 0.5, 0., 0.025),
+        Vec3::new(0., yaw, 0.),
+        Vec3::new(width * ratio, 0.065, 0.018),
+    );
 }
 impl Game {
-    pub fn new(config: Config, scene: &mut SceneManager) -> Result<Self, String> {
-        if config.health_drops.len() > 4
+    pub fn new(mut config: Config, scene: &mut SceneManager) -> Result<Self, String> {
+        if let Some(d) = &config.duel {
+            if !config.practice
+                || !Vec3::from_array(d.origin).is_finite()
+                || !d.scale.is_finite()
+                || !(d.scale * 6.75).is_finite()
+                || d.scale <= 0.
+            {
+                return Err("Invalid practice encounter".into());
+            }
+        }
+        if config.practice {
+            let guards = config
+                .duel
+                .as_ref()
+                .and_then(|d| d.patrol.as_ref())
+                .map_or(0, |p| p.guards.len());
+            if !config.enemies.is_empty()
+                || !config.bolts.is_empty()
+                || !config.beams.is_empty()
+                || !config.charges.is_empty()
+                || !config.hud.is_empty()
+                || (!config.health_bars.is_empty() && config.health_bars.len() != guards)
+                || !config.blob_shadows.is_empty()
+                || !config.health_drops.is_empty()
+                || config.stage_panel.is_some()
+                || !config.obstacles.is_empty()
+            {
+                return Err(
+                    "Aurelia practice needs only two swords, a marker and collision shapes".into(),
+                );
+            }
+        } else if config.health_drops.len() > 4
             || config.enemies.len() != 14
             || config.bolts.len() != 32
             || config.beams.len() != 14
@@ -288,11 +374,20 @@ impl Game {
             .chain(config.health_drops.iter().flatten().copied())
             .chain(config.stage_panel)
             .chain([config.marker])
+            .chain(config.duel.iter().flat_map(duel::Setup::ids))
         {
             if ids.contains(&id) || !scene.object_exists(id) {
                 return Err("Distinct scene-owned Aurelia objects required".into());
             }
             ids.push(id);
+        }
+        if let Some(d) = &config.duel {
+            let mut used: BTreeSet<_> = ids.iter().copied().collect();
+            for &(id, _) in &d.city_blocks {
+                if !scene.object_exists(id) || !used.insert(id) {
+                    return Err("Distinct scene-owned city buildings required".into());
+                }
+            }
         }
         if config.stage_panel.is_some_and(|id| {
             !scene
@@ -320,7 +415,15 @@ impl Game {
         {
             return Err("Invalid Aurelia enemy/navigation configuration".into());
         }
-        let world = World::new(config.shapes)?;
+        if let Some(setup) = &mut config.duel {
+            setup.prepare_boss(&mut config.shapes)?;
+        }
+        let mut world = World::new(config.shapes)?;
+        if let Some(duel) = &mut config.duel {
+            world.body_guard = duel.flight_guard();
+            world.mobile = duel.mobile_body();
+            duel.prepare_checkpoints(&world)?;
+        }
         let obstacles: Vec<_> = config
             .obstacles
             .iter()
@@ -379,8 +482,24 @@ impl Game {
                 serial: 0,
             })
             .collect();
+        let mut player = Player::new(
+            config
+                .duel
+                .as_ref()
+                .map_or(duel::PRACTICE_SPAWN, duel::Setup::spawn),
+        );
+        if let Some(duel) = &config.duel {
+            player.hook_tuning = duel.loadout.hooks;
+        }
+        if config.practice {
+            player.set_practice();
+            player.swing_course = config
+                .duel
+                .as_ref()
+                .is_some_and(|d| !d.swing_targets.is_empty());
+        }
         let mut g = Self {
-            player: Player::new(Vec3::new(0., 0., 42.)),
+            player,
             world,
             config_ids: (
                 config.swords,
@@ -404,6 +523,8 @@ impl Game {
             obstacles,
             corners,
             edges,
+            practice: config.practice,
+            duel: config.duel.map(duel::Duel::new),
             active: false,
             paused: false,
             wave: 0,
@@ -448,12 +569,18 @@ impl Game {
             blade_slow: 0,
             blade_breaks: 0,
             blade_speed: 0.,
+            physics: Default::default(),
             xr: false,
             xr_origin: Mat4::IDENTITY,
             xr_aim: false,
             xr_dash: false,
+            #[cfg(any(target_arch = "wasm32", feature = "native-render"))]
+            xr_grapples_active: false,
+            #[cfg(any(target_arch = "wasm32", feature = "native-render"))]
+            xr_landings: [None; 2],
             turn_latched: false,
             sim_dt: 0.,
+            time_scale: 1.,
         };
         // Blob mode is local to this encounter. Other dynamic scene casters retain
         // their independent shadow-map layer.
@@ -486,11 +613,20 @@ impl Game {
         for e in &g.enemies {
             hide_enemy(scene, e.spec.id);
         }
+        if let Some(d) = &mut g.duel {
+            d.load_city(scene, &g.world)?;
+        }
         g.sync(scene, None);
         Ok(g)
     }
     /// Release pooled visuals and asynchronous work before removing this encounter.
     pub fn teardown(&mut self, scene: &mut SceneManager) {
+        if let Some(d) = &mut self.duel {
+            d.clear_city(scene);
+            for id in d.setup.ids() {
+                scene.set_object_position(id, HIDDEN);
+            }
+        }
         self.health_drops.fill(None);
         self.sync_health_drops(scene);
         if let Some(id) = self.stage_panel {
@@ -548,6 +684,8 @@ impl Game {
                 .teleport
                 .is_some_and(|a| a.iter().any(|v| !v.is_finite()))
             || input.slash.is_some_and(|h| h > 1)
+            || input.hook.is_some_and(|(h, _)| h > 1)
+            || input.swap.is_some_and(|h| h > 1)
             || input
                 .stress_count
                 .is_some_and(|count| count > MAX_STRESS_MODELS)
@@ -559,6 +697,7 @@ impl Game {
             return Err("Invalid Aurelia input".into());
         }
         if input.reset {
+            self.physics.cancel();
             self.axis = [0.; 2];
             self.aim = false;
             self.dash = false;
@@ -566,8 +705,13 @@ impl Game {
             self.player.reset_input();
         }
         if let Some(v) = input.pause {
+            self.physics.cancel();
             self.paused = v;
             self.blades = [None; 2];
+            if self.practice && v {
+                self.aim = false;
+                self.player.reset_input();
+            }
         }
         if let Some(v) = input.movement {
             self.axis = v;
@@ -576,12 +720,20 @@ impl Game {
             self.sprint = v;
         }
         if let Some(v) = input.aim {
-            self.aim = v;
+            if !self.practice || self.playing() || input.start {
+                if self.practice && !self.xr && v && !self.aim {
+                    self.player.press_aim();
+                }
+                self.aim = v;
+            }
         }
         self.dash |= input.dash;
         if let Some([x, y]) = input.look {
             self.player.yaw -= x * 0.003;
             self.player.pitch = (self.player.pitch - y * 0.003).clamp(-1.35, 1.35);
+        }
+        if let Some(d) = self.duel.as_mut().filter(|_| self.health > 0.) {
+            d.input(&input, &mut self.player, &self.world);
         }
         if let Some(count) = input.stress_count {
             self.stress_count = count;
@@ -595,6 +747,7 @@ impl Game {
                 return Err("Destination is obstructed".into());
             }
             if self.xr {
+                self.physics.cancel();
                 self.xr_origin.w_axis += (self.player.position - before).extend(0.);
             }
             self.blades = [None; 2];
@@ -603,7 +756,9 @@ impl Game {
             self.paused = false;
             if !self.active {
                 self.active = true;
-                self.spawn(scene);
+                if !self.practice {
+                    self.spawn(scene);
+                }
             }
         }
         if self.active && self.health > 0. {
@@ -618,8 +773,16 @@ impl Game {
     }
     pub fn camera(&self, aspect: f32) -> (Mat4, Vec3) {
         let p = self.player.head(1.7);
-        let proj =
-            glam::camera::rh::proj::directx::perspective(65f32.to_radians(), aspect, 0.08, 350.);
+        let proj = glam::camera::rh::proj::directx::perspective(
+            65f32.to_radians(),
+            aspect,
+            0.08,
+            if self.player.swing_course {
+                2520.
+            } else {
+                350.
+            },
+        );
         (
             proj * glam::camera::rh::view::look_at_mat4(p, p + self.player.forward(), Vec3::Y),
             p,
@@ -629,16 +792,89 @@ impl Game {
     pub fn is_dead(&self) -> bool {
         self.health <= 0.
     }
+    #[cfg(any(target_arch = "wasm32", feature = "native-render"))]
+    pub fn blade_skills(&self) -> duel::BladeSkills {
+        self.duel
+            .as_ref()
+            .map(|d| d.skills.snapshot())
+            .unwrap_or_default()
+    }
+    #[cfg(any(target_arch = "wasm32", feature = "native-render"))]
+    pub fn activate_blade_skill(&mut self, button: duel::SkillButton) -> bool {
+        self.xr
+            && self.playing()
+            && !self.is_dead()
+            && self.duel.as_mut().is_some_and(|duel| duel.activate(button))
+    }
+    #[cfg(any(target_arch = "wasm32", feature = "native-render"))]
+    pub fn restore_permanent_skills(&mut self, previous: duel::BladeSkills) {
+        if let Some(duel) = self.duel.as_mut() {
+            duel.skills.restore(previous, duel.setup.loadout.skills);
+        }
+    }
+    #[cfg(any(target_arch = "wasm32", feature = "native-render"))]
+    pub fn warden_audio(&self) -> Option<(Vec3, f32, u32)> {
+        self.duel.as_ref()?.warden_audio()
+    }
+    #[cfg(any(target_arch = "wasm32", feature = "native-render"))]
+    pub fn court_hp(&self) -> Option<u32> {
+        self.court_health().map(|(hp, _)| hp)
+    }
+    #[cfg(any(target_arch = "wasm32", feature = "native-render"))]
+    pub fn court_health(&self) -> Option<(u32, u32)> {
+        self.duel.as_ref().and_then(duel::Duel::court_health)
+    }
+    #[cfg(any(target_arch = "wasm32", feature = "native-render"))]
+    pub fn grapple_models(&self) -> Option<[u32; 2]> {
+        self.duel.as_ref().map(|d| d.setup.ropes)
+    }
+    #[cfg(any(target_arch = "wasm32", feature = "native-render"))]
+    pub fn landing_seal_active(&self) -> bool {
+        self.duel
+            .as_ref()
+            .is_some_and(duel::Duel::landing_seal_active)
+    }
     pub fn playing(&self) -> bool {
         self.active && !self.paused
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn enable_xr_physics(&mut self) {
+        self.physics.enable();
+    }
+    pub fn cancel_xr_physics(&mut self) {
+        self.physics.cancel();
+    }
+    pub fn xr_physics_counts(&self) -> [u64; 3] {
+        [
+            self.physics.completed,
+            self.physics.fallback,
+            self.physics.invalidated,
+        ]
+    }
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn reset_physics_transport(&mut self) {
+        self.world.physics_edits = None;
+    }
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn take_physics_job(&mut self) -> Vec<u8> {
+        self.physics.take(&mut self.world)
+    }
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn accept_physics_job(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.physics.accept(bytes)
+    }
     pub fn set_xr(&mut self, value: bool) {
+        self.physics.cancel();
         self.xr = value;
         self.blades = [None; 2];
         self.axis = [0.; 2];
         self.aim = false;
         self.player.reset_input();
         self.xr_dash = true;
+        #[cfg(any(target_arch = "wasm32", feature = "native-render"))]
+        {
+            self.xr_grapples_active = false;
+        }
         if value {
             self.xr_origin = Mat4::from_translation(self.player.position)
                 * Mat4::from_rotation_y(self.player.yaw);
@@ -649,6 +885,17 @@ impl Game {
         self.dash |= dash && !self.xr_dash;
         self.xr_dash = dash;
     }
+    #[cfg(any(target_arch = "wasm32", feature = "native-render"))]
+    pub fn xr_guard(&mut self, pressed: bool) {
+        if let Some(duel) = self
+            .duel
+            .as_mut()
+            .filter(|d| d.setup.court.is_some() || d.setup.patrol.is_some())
+        {
+            duel.shield = pressed;
+            duel.guard = pressed;
+        }
+    }
     pub fn xr_move(
         &mut self,
         head: Option<Mat4>,
@@ -657,6 +904,119 @@ impl Game {
         cancel: bool,
         dt: f32,
     ) {
+        self.move_xr(
+            head,
+            ray,
+            axes,
+            cancel,
+            dt,
+            #[cfg(any(target_arch = "wasm32", feature = "native-render"))]
+            None,
+        );
+    }
+    #[cfg(any(target_arch = "wasm32", feature = "native-render"))]
+    pub fn xr_move_with_grapples(
+        &mut self,
+        head: Option<Mat4>,
+        ray: Option<Mat4>,
+        axes: [f32; 3],
+        dt: f32,
+        grapples: [XrGrappleInput; 2],
+    ) {
+        self.xr_grapples_active = true;
+        // Never reinterpret a gap as a rapid 50 ms hand movement.
+        if dt > 0.05 {
+            self.player.reset_xr_hand_motion();
+        }
+        let movement_dt = if dt.is_finite() { dt.min(0.05) } else { 0. };
+        self.move_xr(head, ray, axes, false, movement_dt, Some(grapples));
+    }
+    #[cfg(any(target_arch = "wasm32", feature = "native-render"))]
+    pub fn xr_return_to_safety(&mut self) -> bool {
+        if !self.xr || !self.playing() {
+            return false;
+        }
+        let Some(spawn) = self.duel.as_ref().map(|d| d.setup.spawn()) else {
+            return false;
+        };
+        let before = self.player.position;
+        // Revalidate saved landings against the moving boss.
+        let landing = self
+            .xr_landings
+            .into_iter()
+            .flatten()
+            .find(|p| p.distance_squared(before) > 1.5 * 1.5 && self.world.safe_landing(*p));
+        if !self.player.teleport(&self.world, landing.unwrap_or(spawn)) {
+            return false;
+        }
+        self.physics.cancel();
+        self.xr_origin.w_axis += (self.player.position - before).extend(0.);
+        self.blades = [None; 2];
+        self.dash = false;
+        self.xr_aim = false;
+        true
+    }
+    #[cfg(any(target_arch = "wasm32", feature = "native-render"))]
+    pub fn reset_xr_grapples(&mut self, scene: &mut SceneManager) {
+        self.physics.cancel();
+        self.player.clear_xr_grapples();
+        self.sync_xr_grapples(scene, [None; 2]);
+    }
+    #[cfg(any(target_arch = "wasm32", feature = "native-render"))]
+    pub fn sync_xr_grapples(&self, scene: &mut SceneManager, grips: [Option<Mat4>; 2]) {
+        if let Some(duel) = &self.duel {
+            let bases = grips.map(|grip| {
+                grip.filter(|matrix| matrix.is_finite())
+                    .map(|matrix| (self.xr_origin * matrix).w_axis.truncate())
+            });
+            duel.sync_xr_ropes(scene, &self.player, bases);
+            if duel.setup.court.is_some() && duel.shield {
+                scene.set_object_position(self.config_ids.0[0], HIDDEN);
+                if let Some(grip) = grips[0].filter(|g| g.is_finite()) {
+                    let (_, q, p) = (self.xr_origin * grip).to_scale_rotation_translation();
+                    let (y, x, z) = q.to_euler(glam::EulerRot::YXZ);
+                    scene.set_object_transform(duel.setup.shield, p, Vec3::new(x, y, z), Vec3::ONE);
+                }
+            }
+        }
+    }
+    fn move_xr(
+        &mut self,
+        head: Option<Mat4>,
+        ray: Option<Mat4>,
+        axes: [f32; 3],
+        cancel: bool,
+        dt: f32,
+        #[cfg(any(target_arch = "wasm32", feature = "native-render"))] grapples: Option<
+            [XrGrappleInput; 2],
+        >,
+    ) {
+        #[cfg(any(target_arch = "wasm32", feature = "native-render"))]
+        let grapple_frame_valid = self.xr
+            && self.playing()
+            && self.health > 0.
+            && dt.is_finite()
+            && dt > 0.
+            && head.is_some_and(|matrix| matrix.is_finite())
+            && axes.iter().all(|value| value.is_finite());
+        #[cfg(any(target_arch = "wasm32", feature = "native-render"))]
+        if grapples.is_some() && !grapple_frame_valid {
+            self.player.clear_xr_grapples();
+        }
+        #[cfg(any(target_arch = "wasm32", feature = "native-render"))]
+        let tracked_motion = grapples.is_some()
+            && grapple_frame_valid
+            && self.duel.as_ref().is_some_and(|duel| !duel.held());
+        #[cfg(not(any(target_arch = "wasm32", feature = "native-render")))]
+        let tracked_motion = false;
+        // Move the virtual origin and feet together before sampling this frame's
+        // physical displacement. Never delay or replay tracked head/hand poses.
+        if tracked_motion {
+            let shift = self.physics.resolve(&mut self.world, &mut self.player);
+            self.xr_origin.w_axis += shift.extend(0.);
+        } else {
+            self.physics.cancel();
+        }
         if !self.playing() {
             self.sim_dt = 0.;
             return;
@@ -671,24 +1031,35 @@ impl Game {
             return;
         }
         let physical = head.w_axis.truncate();
+        let body_height = self.player.xr_body_height(&self.world, physical.y);
         let old_head = self.xr_origin.transform_point3(physical);
-        let physical_delta = Vec3::new(
-            old_head.x - self.player.position.x,
-            0.,
-            old_head.z - self.player.position.z,
-        );
+        // Keep real room movement relative to the pose before depenetration.
+        let old_feet = self.player.position;
+        if self.duel.is_some() {
+            self.player.position = self.world.course_clearance(old_feet, body_height);
+            #[cfg(any(target_arch = "wasm32", feature = "native-render"))]
+            if !self.world.clear(self.player.position, body_height) {
+                self.xr_return_to_safety();
+            } else if self.player.grounded()
+                && self.player.hooks == [None; 2]
+                && self.xr_landings[0]
+                    .is_none_or(|last| last.distance_squared(self.player.position) > 2.25)
+                && self.world.safe_landing(self.player.position)
+            {
+                self.xr_landings = [Some(self.player.position), self.xr_landings[0]];
+            }
+        }
+        let physical_delta = Vec3::new(old_head.x - old_feet.x, 0., old_head.z - old_feet.z);
         self.player.position = self
             .world
-            .move_body(
-                self.player.position,
-                physical_delta,
-                physical.y.clamp(0.6, 2.5),
-            )
+            .move_body(self.player.position, physical_delta, body_height)
             .position;
         if axes[2].abs() > 0.65 && !self.turn_latched {
             let old = self.player.yaw;
             self.player.yaw -= axes[2].signum() * std::f32::consts::FRAC_PI_6;
             let _ = old;
+            #[cfg(any(target_arch = "wasm32", feature = "native-render"))]
+            self.player.reset_xr_hand_motion();
             self.blades = [None; 2];
             self.turn_latched = true;
         }
@@ -702,6 +1073,35 @@ impl Game {
         let current_origin = Mat4::from_translation(
             self.player.position - origin.transform_vector3(Vec3::new(physical.x, 0., physical.z)),
         ) * origin;
+        #[cfg(any(target_arch = "wasm32", feature = "native-render"))]
+        if let Some((grapples, duel)) = grapples
+            .filter(|_| grapple_frame_valid)
+            .zip(self.duel.as_mut())
+        {
+            duel.xr_grapples(
+                &mut self.player,
+                &self.world,
+                current_origin,
+                body_height,
+                dt,
+                grapples,
+            );
+            if self.player.swing_course || duel.setup.patrol.is_some() {
+                for (hand, input) in grapples.into_iter().enumerate() {
+                    let grip = input.grip.filter(|g| g.is_finite());
+                    if duel.setup.court.is_some() {
+                        self.player.xr_tug(hand, grip, physical, current_origin, dt);
+                    }
+                    let blade = grip.filter(|_| !(hand == 0 && duel.shield));
+                    if self.player.xr_swing(hand, blade, self.xr_origin, dt)
+                        && duel.setup.court.is_none()
+                        && duel.setup.patrol.is_none()
+                    {
+                        self.strikes[hand] = self.strikes[hand].wrapping_add(1);
+                    }
+                }
+            }
+        }
         let ray = ray.filter(|matrix| matrix.is_finite());
         let aim_ray = ray.map(|r| {
             let r = current_origin * r;
@@ -713,24 +1113,36 @@ impl Game {
             if axes[1].abs() > 0.15 { -axes[1] } else { 0. },
         );
         let stick = stick / stick.length().max(1.) * (1.8 / 2.5);
-        let alive = self.health > 0.;
+        let can_move = self.health > 0.;
+        // The hand holds the locomotion origin only. Tracked head movement
+        // remains live, but a dash or focus must not spend stamina in its grip.
+        #[cfg(any(target_arch = "wasm32", feature = "native-render"))]
+        let can_move = can_move && !self.duel.as_ref().is_some_and(duel::Duel::held);
         // Losing/cancelling a tracked ray must not look like a trigger release:
         // Player::step launches when an existing aim becomes false.
-        let cancel_aim = cancel || ray.is_none() || !alive;
+        let cancel_aim = cancel || ray.is_none() || !can_move;
         if cancel_aim {
             self.player.aiming = false;
             self.player.target = None;
         }
-        self.sim_dt = self.player.step(
+        let step = self.player.begin_motion(
             &self.world,
             dt,
-            if alive { stick.to_array() } else { [0.; 2] },
+            if can_move { stick.to_array() } else { [0.; 2] },
             false,
             self.xr_aim && !cancel_aim,
-            dash && alive && !cancel_aim,
-            physical.y.clamp(0.6, 2.5),
+            dash && can_move && !cancel && (self.player.swing_course || ray.is_some()),
+            body_height,
             aim_ray,
         );
+        self.sim_dt = step.map_or(0., |s| s.simdt);
+        if let Some(step) = step {
+            if tracked_motion && self.physics.ready() {
+                self.physics.submit(&mut self.world, &self.player, step);
+            } else {
+                self.player.integrate_motion(&self.world, step);
+            }
+        }
         self.player.yaw = yaw;
         let shift =
             self.player.position - origin.transform_vector3(Vec3::new(physical.x, 0., physical.z));
@@ -743,21 +1155,31 @@ impl Game {
         head: Option<Mat4>,
         hands: [Option<Mat4>; 2],
     ) -> f32 {
-        let stage_start = cut_clock();
-        if self.advance_cuts(scene).is_err() {
-            self.cut_failed();
-            self.clear_staged(scene);
+        if !self.practice {
+            let stage_start = cut_clock();
+            if self.advance_cuts(scene).is_err() {
+                self.cut_failed();
+                self.clear_staged(scene);
+            }
+            self.stage_ms = cut_clock() - stage_start;
+            self.stage_max_ms = self.stage_max_ms.max(self.stage_ms);
         }
-        self.stage_ms = cut_clock() - stage_start;
-        self.stage_max_ms = self.stage_max_ms.max(self.stage_ms);
         let dt = real_dt.clamp(0., 0.05);
         if !dt.is_finite() || dt <= 0. {
             self.blades = [None; 2];
             return 0.;
         }
         if !self.playing() {
+            self.time_scale = 1.;
             self.sync(scene, head);
             return dt;
+        }
+        // Blade impacts and the victory countdown follow real time, including slow motion.
+        #[cfg(any(target_arch = "wasm32", feature = "native-render"))]
+        if self.xr && real_dt.is_finite() {
+            if let Some(duel) = self.duel.as_mut() {
+                duel.skills.advance(real_dt);
+            }
         }
         let sim = if self.xr {
             self.sim_dt
@@ -775,6 +1197,7 @@ impl Game {
             )
         };
         self.sim_dt = sim;
+        self.time_scale = sim / dt;
         if self.xr && head.is_none() {
             self.blades = [None; 2];
             if let Some(id) = self.stage_panel {
@@ -782,7 +1205,9 @@ impl Game {
             }
             return 0.;
         }
-        self.advance_piece_motion(scene, sim);
+        if !self.practice {
+            self.advance_piece_motion(scene, sim);
+        }
         self.frame += 1;
         self.age += sim;
         let head = head.unwrap_or_else(|| {
@@ -792,6 +1217,64 @@ impl Game {
                 p,
             )
         });
+        if self.practice {
+            let mut head = head;
+            let mut hands = hands;
+            if !self.xr && self.duel.is_some() {
+                for t in &mut self.swing {
+                    if *t >= 0. {
+                        *t += dt;
+                        if *t > 0.38 {
+                            *t = -1.;
+                        }
+                    }
+                }
+            }
+            if let Some(mut duel) = self.duel.take() {
+                for (hand, grip) in hands.iter().enumerate() {
+                    if self.player.returning[hand].is_some() {
+                        let socket = if self.xr {
+                            grip.filter(|m| m.is_finite()).map(|m| m.w_axis.truncate())
+                        } else {
+                            Some(duel::Duel::socket(head, hand))
+                        };
+                        if let Some(base) = socket {
+                            // Retraction follows the equipment clock. A late frame
+                            // shouldn't extend the wait for the next shot.
+                            let elapsed = if real_dt.is_finite() { real_dt } else { dt };
+                            self.player.reel(hand, base, elapsed);
+                        }
+                    }
+                }
+                let before = self.player.position;
+                duel.tick(
+                    self,
+                    scene,
+                    head,
+                    dt,
+                    #[cfg(any(target_arch = "wasm32", feature = "native-render"))]
+                    hands,
+                );
+                self.duel = Some(duel);
+                // Checkpoint recovery and boss landing can relocate the player
+                // after this frame's tracked poses were converted to world space.
+                if self.xr && self.player.position != before {
+                    let shift = (self.player.position - before).extend(0.);
+                    self.xr_origin.w_axis += shift;
+                    head.w_axis += shift;
+                    for hand in hands.iter_mut().flatten() {
+                        hand.w_axis += shift;
+                    }
+                    self.blades = [None; 2];
+                }
+            }
+            if self.xr || self.duel.is_none() {
+                self.sample_blades(scene, head, hands, dt);
+            }
+            self.sync(scene, Some(head));
+            self.visual_frame = self.frame;
+            return sim;
+        }
         let hp = head.w_axis.truncate();
         if self.health <= 0. {
             self.dead_age += dt;
@@ -966,6 +1449,7 @@ impl Game {
         self.hits += 1;
         if self.health <= 0. {
             self.deaths += 1;
+            self.physics.cancel();
             self.health_drops.fill(None);
             self.dead_age = 0.;
             self.bolts.clear();
@@ -1898,22 +2382,13 @@ impl Game {
                 scene.set_object_position(fill, HIDDEN);
                 continue;
             }
-            let yaw = (head_position.x - e.position.x).atan2(head_position.z - e.position.z);
-            let q = Quat::from_rotation_y(yaw);
-            let width = e.spec.height.clamp(0.7, 1.4);
-            let ratio = (e.hp / e.max_hp).clamp(0., 1.);
-            let center = e.position + Vec3::Y * (e.spec.height + 0.2);
-            scene.set_object_transform(
-                background,
-                center,
-                Vec3::new(0., yaw, 0.),
-                Vec3::new(width + 0.06, 0.10, 0.025),
-            );
-            scene.set_object_transform(
-                fill,
-                center + q * Vec3::new(width * (ratio - 1.) * 0.5, 0., 0.025),
-                Vec3::new(0., yaw, 0.),
-                Vec3::new(width * ratio, 0.065, 0.018),
+            position_health_bar(
+                scene,
+                [background, fill],
+                head_position,
+                e.position + Vec3::Y * (e.spec.height + 0.2),
+                e.spec.height.clamp(0.7, 1.4),
+                e.hp / e.max_hp,
             );
         }
         for h in 0..2 {
@@ -1984,7 +2459,12 @@ impl Game {
         self.stress_count
     }
     pub fn state(&self) -> Value {
-        json!({"blade":{"contactSamples":self.blade_contacts,"hits":self.blade_hits,"slowSamples":self.blade_slow,"discontinuities":self.blade_breaks,"maxSpeedForFrame":self.blade_speed},"input":{"movement":self.axis,"aim":self.aim,"sprint":self.sprint},"simDt":self.sim_dt,"active":self.active,"paused":self.paused,"health":self.health,"maxHealth":100,"dead":self.health<=0.,"wave":self.wave+1,"completedWaves":self.wave,"wavePopulation":wave_population(self.wave),"healthDrops":{"healAmount":HEALTH_PICKUP,"spawned":self.drops_spawned,"collected":self.drops_collected,"healed":self.healed,"active":self.health_drops.iter().enumerate().filter_map(|(slot,d)|d.as_ref().map(|d|json!({"slot":slot,"ground":d.ground.to_array(),"position":(d.ground+Vec3::Y*(0.6+(d.age*2.5).sin()*0.08)).to_array(),"remaining":(DROP_LIFETIME-d.age).max(0.)}))).collect::<Vec<_>>()},"kills":self.kills,"deaths":self.deaths,"hitsTaken":self.hits,"player":self.player.describe(),"frame":{"simulation":self.frame,"visual":self.visual_frame},"deathMode":self.death_mode,"stressModels":self.stress_count,"enemies":self.enemies.iter().filter(|e|e.phase!=0).map(|e|json!({"id":e.spec.id,"slug":e.spec.kind,"position":e.position.to_array(),"height":e.spec.height,"hp":e.hp,"maxHp":e.max_hp,"phase":e.phase,"shotTimer":e.shot,"plasma":e.beam_age})).collect::<Vec<_>>(),"projectiles":{"active":self.bolts.len(),"fired":self.fired,"reflected":self.reflected,"hitEnemies":self.returned,"blockedWorld":self.blocked,"bolts":self.bolts.iter().map(|b|json!({"position":b.position.to_array(),"velocity":b.velocity.to_array(),"friendly":b.friendly})).collect::<Vec<_>>()},"cuts":{"queued":self.tasks.len(),"pending":self.pending.len(),"pieces":self.pieces.len(),"motion":self.piece_motion.iter().map(|(id,m)|json!({"id":id,"age":m.age,"direction":m.direction.to_array(),"distance":(m.age*0.52).min(0.65)})).collect::<Vec<_>>(),"errors":self.cut_errors,"staging":self.staged.len(),"stagedMeshes":self.staged_cut_ids().count(),"preparedTriangles":self.prepared_triangles,"stagedVertices":self.staged_vertices,"commits":self.commits,"stageMs":self.stage_ms,"stageMaxMs":self.stage_max_ms},"xr":self.xr})
+        let (wave, population) = if self.practice {
+            (0, [0; 3])
+        } else {
+            (self.wave + 1, wave_population(self.wave))
+        };
+        json!({"physics":{"enabled":self.physics.ready(),"completed":self.physics.completed,"fallback":self.physics.fallback,"invalidated":self.physics.invalidated},"duel":self.duel.as_ref().map(|d|d.state(&self.player,&self.world)),"blade":{"contactSamples":self.blade_contacts,"hits":self.blade_hits,"slowSamples":self.blade_slow,"discontinuities":self.blade_breaks,"maxSpeedForFrame":self.blade_speed},"input":{"movement":self.axis,"aim":self.aim,"sprint":self.sprint},"simDt":self.sim_dt,"timeScale":self.time_scale,"practice":self.practice,"active":self.active,"paused":self.paused,"health":self.health,"maxHealth":100,"dead":self.health<=0.,"wave":wave,"completedWaves":self.wave,"wavePopulation":population,"healthDrops":{"healAmount":HEALTH_PICKUP,"spawned":self.drops_spawned,"collected":self.drops_collected,"healed":self.healed,"active":self.health_drops.iter().enumerate().filter_map(|(slot,d)|d.as_ref().map(|d|json!({"slot":slot,"ground":d.ground.to_array(),"position":(d.ground+Vec3::Y*(0.6+(d.age*2.5).sin()*0.08)).to_array(),"remaining":(DROP_LIFETIME-d.age).max(0.)}))).collect::<Vec<_>>()},"kills":self.kills,"deaths":self.deaths,"hitsTaken":self.hits,"player":self.player.describe(),"frame":{"simulation":self.frame,"visual":self.visual_frame},"deathMode":self.death_mode,"stressModels":self.stress_count,"enemies":self.enemies.iter().filter(|e|e.phase!=0).map(|e|json!({"id":e.spec.id,"slug":e.spec.kind,"position":e.position.to_array(),"height":e.spec.height,"hp":e.hp,"maxHp":e.max_hp,"phase":e.phase,"shotTimer":e.shot,"plasma":e.beam_age})).collect::<Vec<_>>(),"projectiles":{"active":self.bolts.len(),"fired":self.fired,"reflected":self.reflected,"hitEnemies":self.returned,"blockedWorld":self.blocked,"bolts":self.bolts.iter().map(|b|json!({"position":b.position.to_array(),"velocity":b.velocity.to_array(),"friendly":b.friendly})).collect::<Vec<_>>()},"cuts":{"queued":self.tasks.len(),"pending":self.pending.len(),"pieces":self.pieces.len(),"motion":self.piece_motion.iter().map(|(id,m)|json!({"id":id,"age":m.age,"direction":m.direction.to_array(),"distance":(m.age*0.52).min(0.65)})).collect::<Vec<_>>(),"errors":self.cut_errors,"staging":self.staged.len(),"stagedMeshes":self.staged_cut_ids().count(),"preparedTriangles":self.prepared_triangles,"stagedVertices":self.staged_vertices,"commits":self.commits,"stageMs":self.stage_ms,"stageMaxMs":self.stage_max_ms},"xr":self.xr})
     }
 }
 fn max_hp(kind: &str) -> f32 {

@@ -46,3 +46,11 @@ Kořen projektu je o tři adresáře výš. Použij [workflow enginu](../rust-we
   metadata, clipping a lifecycle), při změně společného hostu i `neon-arena-xr` na WebGL.
   Simulace nenahrazuje headset. Uživatelské potvrzení obrazu nepředstavuje FPS benchmark
   ani důkaz shody barev WebGPU/WebGL; barevné cesty dosud nejsou sjednocené.
+
+## Matched WebXR optimization
+
+Use [physical profiling](../quest-hardware-profiling/SKILL.md) for a live comparison. Start with one change and hold resolution, foveation, scene, effects, depth and color transfer fixed. Keep App time separate from JS submission time. Compare both eyes on each backend with the same driver, including a reentry, active equipment and a moving object. Hash RGBA outside the frame loop. On mismatch repeat the same build, inspect corresponding images and quantify changed pixels and error magnitude before claiming parity.
+
+- For opaque color draws, specialize away sprite/atlas sampling, clip discards and source glare only when the material, per-instance state and pass prove those paths unreachable. Retain dissolve, alpha, clipping and shadow semantics. Test shared assets switching between sprite and mesh as well as blends. An unused command encoder can be deferred until the first pass that actually records commands.
+- Preserve the owned-eye WebGPU path and final stereo submission unless a separate experiment verifies the runtime texture contract and both eyes. Confirm actual presentation. WebGL canvas transfer and shared-framebuffer presentation are different paths.
+- On a real Quest, shared WebGL may report `0x8cd7` (missing attachment) despite correct context ownership and passing simulation. Keep this path opt-in. Do not retry merely because a previous bind made `isFramebuffer` true. Inspect the active base layer and binding inside XR RAF, restore any probed bindings, retain the completeness check, and use canvas transfer for a fresh session if necessary.

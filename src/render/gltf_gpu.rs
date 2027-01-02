@@ -1,5 +1,10 @@
 //! Portable glTF rendering: immutable rigid geometry is transformed on the GPU;
 //! supported skins use joint palettes, while morph/arbitrary skins retain CPU deformation.
+#[cfg(feature = "quest-skin-frames")]
+mod draw_ranges;
+#[cfg(feature = "quest-skin-frames")]
+mod skin_frames;
+mod skin_pair;
 use super::data::as_bytes;
 use crate::gltf_model::*;
 use crate::scene::sprite::SpriteAtlasBandUniform;
@@ -19,6 +24,9 @@ struct Vertex {
     uvs: [[f32; 2]; 5],
     color: [f32; 4],
 }
+// Position fetches for tile binning can skip all shading attributes.
+// Store the two streams in the same allocation; keep the exact float bits.
+const SPLIT_RIGID: bool = cfg!(all(target_os = "android", feature = "quest-skin-frames"));
 impl Vertex {
     fn attributes(texture_mask: u8, compact: bool, omit_color: bool) -> Vec<wgpu::VertexAttribute> {
         const A: [wgpu::VertexAttribute; 9] = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x4,3=>Float32x2,4=>Float32x2,5=>Float32x2,6=>Float32x2,7=>Float32x2,8=>Float32x4];
@@ -42,16 +50,24 @@ impl Vertex {
     }
     /// Lossless immutable GPU storage: omit only attributes the material's
     /// existing pipeline already omits. CPU query/deformation vertices stay 96B.
-    fn compact(vertices: &[Self], texture_mask: u8, omit_color: bool) -> Vec<u8> {
+    fn compact(vertices: &[Self], texture_mask: u8, omit_color: bool, split: bool) -> Vec<u8> {
         let attributes = Self::attributes(texture_mask, false, omit_color);
         let stride = attributes
             .iter()
             .map(|a| a.format.size() as usize)
             .sum::<usize>();
         let mut packed = Vec::with_capacity(vertices.len() * stride);
+        let attributes = if split {
+            for vertex in vertices {
+                packed.extend_from_slice(as_bytes(&vertex.position));
+            }
+            &attributes[1..]
+        } else {
+            &attributes[..]
+        };
         for vertex in vertices {
             let bytes = as_bytes(std::slice::from_ref(vertex));
-            for a in &attributes {
+            for a in attributes {
                 let start = a.offset as usize;
                 packed.extend_from_slice(&bytes[start..start + a.format.size() as usize]);
             }
@@ -70,6 +86,35 @@ impl Vertex {
         }
     }
 }
+#[cfg(test)]
+#[test]
+fn split_rigid_vertex_streams_preserve_bytes() {
+    let v = |offset: f32| Vertex {
+        position: [-0., offset, 2.],
+        normal: [offset, 1., 0.],
+        tangent: [1., offset, 1., -1.],
+        uvs: [[offset, 0.2345]; 5],
+        color: [0.2, 0.75, offset, 1.],
+    };
+    let vertices = [v(0.13), v(0.42), v(0.56)];
+    for mask in 0..32 {
+        for omit in [false, true] {
+            let old = Vertex::compact(&vertices, mask, omit, false);
+            let split = Vertex::compact(&vertices, mask, omit, true);
+            assert_eq!(split.len(), old.len());
+            let stride = old.len() / vertices.len();
+            let (positions, others) = split.split_at(12 * vertices.len());
+            for (i, element) in old.chunks_exact(stride).enumerate() {
+                assert_eq!(&element[..12], &positions[12 * i..12 * (i + 1)]);
+                assert_eq!(
+                    &element[12..],
+                    &others[(stride - 12) * i..(stride - 12) * (i + 1)]
+                );
+            }
+        }
+    }
+}
+
 /// Seven instance attributes keep the common path within WebGL2's 16-attribute budget.
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
@@ -185,7 +230,10 @@ struct InstanceBinding {
     _lease: Rc<PoolLease>,
 }
 struct PreparedDraw {
+    #[cfg(feature = "quest-skin-frames")]
+    ranges: [std::ops::Range<u32>; 2],
     variant: Variant,
+    position_bytes: u64,
     textures: Rc<wgpu::BindGroup>,
     bind: wgpu::BindGroup,
     vertex: wgpu::Buffer,
@@ -193,6 +241,7 @@ struct PreparedDraw {
     index_format: wgpu::IndexFormat,
     skin: Option<wgpu::Buffer>,
     instance: Option<InstanceBinding>,
+    #[cfg(not(feature = "quest-skin-frames"))]
     count: u32,
     instances: u32,
     records: Vec<(u32, usize, usize)>,
@@ -646,7 +695,10 @@ impl QueueScratch {
                 Some(5)
             } else if draw.primitive != other.primitive {
                 Some(6)
-            } else if draw.last_uniform.options != other.last_uniform.options {
+            } else if draw.last_uniform.options != other.last_uniform.options
+                || draw.last_uniform.transform[3] != 0.
+                || other.last_uniform.transform[3] != 0.
+            {
                 Some(7)
             } else {
                 None
@@ -746,6 +798,9 @@ struct PreparedSkin {
     identity_mean: Vec4,
 }
 struct SharedSkin {
+    paired: bool,
+    #[cfg(feature = "quest-skin-frames")]
+    frames: Option<skin_frames::Frames>,
     vertex: wgpu::Buffer,
     influences: wgpu::Buffer,
     // Sum of w*[position,1]/vertex_count per joint, plus uninfluenced vertices.
@@ -757,6 +812,8 @@ struct SkinPalette {
     last: Vec<[[f32; 4]; 4]>,
 }
 struct Geometry {
+    #[cfg(feature = "quest-skin-frames")]
+    blocks: Option<draw_ranges::Blocks>,
     omit_color: bool,
     vertex_stride: u64,
     index_max: Option<u32>,
@@ -887,6 +944,8 @@ pub struct GltfGpuStats {
     pub fine_layout_reserved_bytes: usize,
 }
 struct Draw {
+    #[cfg(feature = "quest-skin-frames")]
+    frame: Option<std::ops::Range<u32>>,
     identity: u64,
     data_revision: u64,
     basis_revision: u64,
@@ -944,6 +1003,19 @@ pub struct GpuModel {
     active_draws: [Vec<usize>; 2],
 }
 impl GpuModel {
+    #[cfg(all(feature = "quest-shadow-mask", not(target_arch = "wasm32")))]
+    pub(super) fn dynamic_shadow_caster_bounds(
+        &self,
+    ) -> impl Iterator<Item = Option<(Vec3, Vec3)>> + '_ {
+        self.active_draws[0].iter().map(|&i| {
+            let d = &self.draws[i];
+            if (d.rigid || d.skin.is_some()) && d.last_uniform.sprite[0] == 0. {
+                d.bounds
+            } else {
+                None
+            }
+        })
+    }
     pub(crate) fn active_draw_index_bytes(&self) -> usize {
         self.active_draws
             .iter()
@@ -970,15 +1042,22 @@ struct Variant {
     key: PipelineKey,
     texture_mask: u8,
     opaque_unclipped: bool,
+    solid_mesh: bool,
+    unlit_base: bool,
+    dyed: bool,
+    dissolve: bool,
+    emissive_flow: bool,
     topology: wgpu::PrimitiveTopology,
     strip_index_format: Option<wgpu::IndexFormat>,
     blend: bool,
     double_sided: bool,
     negative: bool,
     skinned: bool,
+    paired: bool,
     instanced: bool,
     translated: bool,
     compact_vertex: bool,
+    split_position: bool,
     omit_color: bool,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -988,7 +1067,13 @@ struct ShaderKey {
     texture_mask: u8,
     shadow: bool,
     opaque_unclipped: bool,
+    solid_mesh: bool,
+    unlit_base: bool,
+    dyed: bool,
+    dissolve: bool,
+    emissive_flow: bool,
     skinned: bool,
+    paired: bool,
     instanced: bool,
     translated: bool,
     single_static_shadow: bool,
@@ -1042,6 +1127,7 @@ pub struct GltfGpu {
     pool_clock: u64,
     used_streams: HashSet<InstanceOwner>,
     instancing_supported: bool,
+    split_rigid: bool,
     queue_scratch: QueueScratch,
     upload_policy: (u32, usize, bool),
     plan_cache: RefCell<PlanCache>,
@@ -1176,6 +1262,8 @@ impl GltfGpu {
             fine_views: RefCell::new(std::array::from_fn(|_| None)),
             model_data_epoch: Cell::new(0),
             model_data_marks: [0; PLAN_SLOTS],
+            // Split rigid draws need two streams plus an optional instance buffer.
+            split_rigid: SPLIT_RIGID && limits.max_vertex_buffers >= 3,
             instancing_supported: limits.max_vertex_attributes >= 16
                 && limits.max_vertex_buffers >= 2,
         }
@@ -1603,12 +1691,21 @@ impl GltfGpu {
                 geometry.push(None);
                 continue;
             }
-            let (indices, mode, index_max) = crate::gltf_indices::prepare(
-                &p.indices,
-                p.vertices.len(),
-                p.mode,
-                self.compact_indices,
-            );
+            let input = &p.indices;
+            #[cfg(feature = "quest-skin-frames")]
+            let grouped = (self.skin_material.is_some()
+                && p.indices.len() as u64 * 8 <= limits.max_buffer_size
+                && asset.nodes.iter().any(|n| {
+                    n.skin.is_some()
+                        && n.mesh
+                            .is_some_and(|m| asset.meshes[m].primitives.contains(&primitive))
+                }))
+            .then(|| skin_frames::Frames::group(p, &asset.vertices[p.vertices.clone()]))
+            .flatten();
+            #[cfg(feature = "quest-skin-frames")]
+            let input = grouped.as_ref().map_or(input, |(_, indices)| indices);
+            let (indices, mode, index_max) =
+                crate::gltf_indices::prepare(input, p.vertices.len(), p.mode, self.compact_indices);
             let topology = topology(mode);
             let index_format = if indices.is_u16() {
                 wgpu::IndexFormat::Uint16
@@ -1646,7 +1743,7 @@ impl GltfGpu {
                 center /= vertices.len().max(1) as f32;
                 let texture_mask =
                     materials[p.material.unwrap_or(asset.materials.len())].texture_mask;
-                let packed = Vertex::compact(&vertices, texture_mask, omit_color);
+                let packed = Vertex::compact(&vertices, texture_mask, omit_color, self.split_rigid);
                 stats.rigid_vertex_upload_bytes += packed.len() as u64;
                 if omit_color {
                     stats.rigid_color_omitted_bytes += (vertices.len() * 16) as u64;
@@ -1688,21 +1785,39 @@ impl GltfGpu {
                         mean_terms,
                         identity_mean,
                     } = prepared;
-                    stats.skin_upload_bytes += (vertices.len() * 96
-                        + influences.len() * std::mem::size_of::<SkinInfluences>())
-                        as u64;
+                    let pairs = if cfg!(all(
+                        feature = "quest-skin-frames",
+                        not(target_arch = "wasm32")
+                    )) {
+                        skin_pair::Pair::pack(&influences)
+                    } else {
+                        None
+                    };
+                    // GPU skin sources are immutable. Reuse rigid attribute packing,
+                    // retaining vertex color and all material-dependent inputs.
+                    let packed;
+                    let (vertex_bytes, weight_bytes) = if let Some(pairs) = &pairs {
+                        packed = Vertex::compact(&vertices, texture_mask, false, false);
+                        (packed.as_slice(), as_bytes(pairs))
+                    } else {
+                        (as_bytes(&vertices), as_bytes(&influences))
+                    };
+                    stats.skin_upload_bytes += (vertex_bytes.len() + weight_bytes.len()) as u64;
                     if vertex.is_none() {
                         stats.skin_upload_bytes += (indices.bytes().len()) as u64;
                     }
                     Rc::new(SharedSkin {
+                        paired: pairs.is_some(),
+                        #[cfg(feature = "quest-skin-frames")]
+                        frames: grouped.map(|(frames, _)| frames),
                         vertex: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                             label: Some("glTF shared skin source vertices"),
-                            contents: as_bytes(&vertices),
+                            contents: vertex_bytes,
                             usage: wgpu::BufferUsages::VERTEX,
                         }),
                         influences: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some("glTF shared eight influences"),
-                            contents: as_bytes(&influences),
+                            label: Some("glTF shared skin influences"),
+                            contents: weight_bytes,
                             usage: wgpu::BufferUsages::VERTEX,
                         }),
                         mean_terms,
@@ -1713,6 +1828,12 @@ impl GltfGpu {
                 None
             };
             geometry.push(Some(Geometry {
+                #[cfg(feature = "quest-skin-frames")]
+                blocks: if has_rigid_node && p.mode == PrimitiveMode::Triangles {
+                    draw_ranges::Blocks::new(&asset.vertices[p.vertices.clone()], &p.indices)
+                } else {
+                    None
+                },
                 omit_color,
                 vertex_stride,
                 index_max,
@@ -2031,7 +2152,13 @@ impl GltfGpu {
                     vertex,
                     index: geometry.index.clone(),
                     index_format: geometry.index_format,
-                    count: geometry.count,
+                    #[cfg(feature = "quest-skin-frames")]
+                    frame: None,
+                    count: if p.mode == PrimitiveMode::Triangles && !p.indices.is_empty() {
+                        p.indices.len() as u32
+                    } else {
+                        geometry.count
+                    },
                     topology: geometry.topology,
                     uniform,
                     bind,
@@ -2087,10 +2214,7 @@ impl GltfGpu {
         &self,
         queue: &wgpu::Queue,
         model: &mut GpuModel,
-        asset: &ModelAsset,
-        bounds_cache: &crate::gltf_bounds::RenderBoundsCache,
-        pose: &ModelPose,
-        revision: u64,
+        instance: &ModelInstance,
         root: Mat4,
         options: [f32; 4],
         sprite: [f32; 4],
@@ -2100,8 +2224,11 @@ impl GltfGpu {
         sprite_atlas: [SpriteAtlasBandUniform; 8],
     ) -> Result<usize, String> {
         let _scope = super::profiler::cpu_scope("gltf.update");
+        let asset = instance.asset.as_ref();
+        let bounds_cache = instance.render_bounds_cache.as_ref();
+        let pose = &instance.pose;
         let stamp = ModelPoseStamp {
-            revision,
+            revision: instance.revision,
             root,
             options,
             sprite,
@@ -2169,6 +2296,15 @@ impl GltfGpu {
                 continue;
             }
             let primitive = &asset.primitives[draw.primitive];
+            #[cfg(feature = "quest-skin-frames")]
+            {
+                draw.frame = draw
+                    .skin
+                    .as_ref()
+                    .and_then(|skin| skin.frames.as_ref())
+                    .filter(|_| sprite[0] == 0.)
+                    .and_then(|frames| frames.select(&pose.skin_matrices[draw.node]));
+            }
             let matrix = root * crate::gltf_animation::node_render_matrix(pose, draw.node);
             let inverse = matrix.inverse().transpose();
             let normal = if inverse.is_finite() { inverse } else { matrix };
@@ -2237,10 +2373,34 @@ impl GltfGpu {
                 stats.cpu_deformed_vertices += draw.scratch.len() as u64;
             }
             let mut uniform = model.materials[draw.material].uniform;
+            // KHR_materials_unlit ignores emission. A negative UV selector
+            // marks an opt-in dye in the same four floats, with no new buffer.
+            // Test the authored skin, including CPU-deformed WebGL draws.
+            if let Some([r, g, b]) = instance.unlit_red_dye {
+                if asset.nodes[draw.node].skin.is_some()
+                    && uniform.extra[3] == 2.
+                    && model.materials[draw.material].texture_mask & 1 != 0
+                {
+                    uniform.emissive = [r, g, b, -1.];
+                }
+            }
             if draw.rigid || draw.skin.is_some() {
                 uniform.model = matrix.to_cols_array_2d();
                 uniform.normal = normal.to_cols_array_2d();
                 uniform.transform = [if draw.negative { -1.0 } else { 1.0 }, 1.0, 0.0, 0.0];
+            }
+            // Only rigid draws use transform.zw for effects. Positive W selects
+            // erosion, negative W selects flow, zero leaves the batch intact.
+            if draw.rigid {
+                if let Some(effect) = instance.rigid_dissolve {
+                    uniform.transform[2..].copy_from_slice(&effect);
+                } else if let Some((node, time, pulse)) = instance.emissive_flow {
+                    let maps = model.materials[draw.material].texture_mask;
+                    let receiver = maps == 1 && uniform.extra[3] == 2. && uniform.extra[1] == 2.;
+                    if node == draw.node && (maps & 16 != 0 || receiver) {
+                        uniform.transform[2..].copy_from_slice(&[time, -1. - pulse]);
+                    }
+                }
             }
             uniform.sprite = sprite;
             uniform.billboard_camera = billboard_camera;
@@ -2287,7 +2447,11 @@ impl GltfGpu {
                 }
                 draw.last_uniform = uniform;
             }
-            if draw.rigid && draw.last_uniform.options.iter().all(|v| v.is_finite()) {
+            // Batch keys do not include per-instance effect parameters.
+            if draw.rigid
+                && uniform.transform[3] == 0.
+                && draw.last_uniform.options.iter().all(|v| v.is_finite())
+            {
                 let key = BatchClassKey {
                     ordinal,
                     negative: draw.negative,
@@ -2336,10 +2500,29 @@ impl GltfGpu {
         instanced: bool,
         translated: bool,
     ) -> Variant {
+        let paired = d.skin.as_ref().is_some_and(|skin| skin.paired);
         Variant {
             cheap_fragment: self.experiment == 1,
             key,
             texture_mask: material.texture_mask,
+            dyed: !key.shadow && d.last_uniform.emissive[3] < 0.,
+            dissolve: d.last_uniform.transform[3] > 0.,
+            emissive_flow: !key.shadow && d.last_uniform.transform[3] < 0.,
+            // On Quest a reachable discard can prevent early depth rejection.
+            // Sprite state is per draw and covered by the plan's model data_revision.
+            unlit_base: cfg!(all(target_os = "android", feature = "quest-shadow-mask"))
+                && !key.shadow
+                && d.last_uniform.extra[3] == 2.,
+            // WebXR and the browser preview use the same opaque colour program.
+            // Keep web shadow variants unchanged: a solid shadow can drop its
+            // fragment stage altogether and has separate clipping semantics.
+            solid_mesh: (cfg!(target_os = "android")
+                || (cfg!(target_arch = "wasm32") && !key.shadow))
+                && !(key.shadow && d.last_uniform.transform[3] > 0.)
+                && material.alpha == AlphaMode::Opaque
+                && !key.clipped
+                && d.last_uniform.sprite[0] == 0.
+                && d.last_uniform.extra[3] != 3.,
             opaque_unclipped: material.alpha == AlphaMode::Opaque && !key.clipped && !key.shadow,
             topology: d.topology,
             strip_index_format: matches!(
@@ -2353,7 +2536,9 @@ impl GltfGpu {
             skinned: d.skin.is_some(),
             instanced,
             translated,
-            compact_vertex: d.rigid,
+            paired,
+            compact_vertex: d.rigid || paired,
+            split_position: self.split_rigid && d.rigid,
             omit_color: d.omit_color,
         }
     }
@@ -2417,7 +2602,13 @@ impl GltfGpu {
             texture_mask: variant.texture_mask,
             shadow: variant.key.shadow,
             opaque_unclipped: variant.opaque_unclipped,
+            solid_mesh: variant.solid_mesh,
+            unlit_base: variant.unlit_base,
+            dyed: variant.dyed,
+            dissolve: variant.dissolve,
+            emissive_flow: variant.emissive_flow,
             skinned: variant.skinned,
+            paired: variant.paired,
             instanced: variant.instanced,
             translated: variant.translated,
             single_static_shadow: variant.key.single_static_shadow,
@@ -2448,21 +2639,35 @@ impl GltfGpu {
                 }));
             }
         }
-        let attributes = Vertex::attributes(
+        let mut attributes = Vertex::attributes(
             variant.texture_mask,
             variant.compact_vertex,
             variant.omit_color,
         );
-        let vertex_buffers = [
-            Some(Vertex::layout(&attributes, variant.compact_vertex)),
-            Some(if variant.translated {
+        let mut vertex_buffers = [None, None, None];
+        let mut slots = 1;
+        if variant.split_position {
+            for a in &mut attributes[1..] {
+                a.offset -= 12;
+            }
+            vertex_buffers[0] = Some(Vertex::layout(&attributes[..1], true));
+            vertex_buffers[1] = Some(Vertex::layout(&attributes[1..], true));
+            slots = 2;
+        } else {
+            vertex_buffers[0] = Some(Vertex::layout(&attributes, variant.compact_vertex));
+        }
+        if variant.instanced || variant.skinned {
+            vertex_buffers[slots] = Some(if variant.translated {
                 TranslationInstance::layout()
             } else if variant.instanced {
                 RigidInstance::layout()
+            } else if variant.paired {
+                skin_pair::Pair::layout()
             } else {
                 SkinInfluences::layout()
-            }),
-        ];
+            });
+            slots += 1;
+        }
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("glTF PBR variant"),
             layout: Some(&layout),
@@ -2470,26 +2675,26 @@ impl GltfGpu {
                 module: shader,
                 entry_point: Some("vs_main"),
                 compilation_options: Default::default(),
-                buffers: if variant.skinned || variant.instanced {
-                    &vertex_buffers
-                } else {
-                    &vertex_buffers[..1]
-                },
+                buffers: &vertex_buffers[..slots],
             },
-            fragment: Some(wgpu::FragmentState {
-                module: shader,
-                entry_point: Some(if variant.key.shadow {
-                    "fs_shadow"
-                } else if variant.key.packed_depth {
-                    "fs_postprocess"
-                } else if variant.key.material_mask {
-                    "fs_material_mask"
-                } else {
-                    "fs_main"
-                }),
-                compilation_options: Default::default(),
-                targets: &targets,
-            }),
+            // Plain opaque meshes cast their full silhouette. Atlas cuts, MASK
+            // and translucent casters must continue running fs_shadow.
+            fragment: (!(variant.key.shadow && variant.solid_mesh)).then_some(
+                wgpu::FragmentState {
+                    module: shader,
+                    entry_point: Some(if variant.key.shadow {
+                        "fs_shadow"
+                    } else if variant.key.packed_depth {
+                        "fs_postprocess"
+                    } else if variant.key.material_mask {
+                        "fs_material_mask"
+                    } else {
+                        "fs_main"
+                    }),
+                    compilation_options: Default::default(),
+                    targets: &targets,
+                },
+            ),
             primitive: wgpu::PrimitiveState {
                 topology: variant.topology,
                 strip_index_format: variant.strip_index_format,
@@ -3465,11 +3670,38 @@ impl GltfGpu {
                 }
                 None
             };
+            #[cfg(feature = "quest-skin-frames")]
+            let ranges = if let Some(frame) = &d.frame {
+                [frame.clone(), 0..0]
+            } else if culling
+                && !instanced
+                && !blend
+                && !key.shadow
+                && !key.clipped
+                && (view_slot == 0 || view_slot >= super::renderer::BASE_PASS_CACHE_COUNT)
+                && variant.solid_mesh
+                && d.rigid
+                && d.last_uniform.model == Mat4::IDENTITY.to_cols_array_2d()
+                && view_projection.is_finite()
+            {
+                // Only identity draws share the frustum's coordinate system.
+                // Keep a separate range selection for every eye and camera.
+                model._shared.geometry[d.primitive]
+                    .as_ref()
+                    .and_then(|g| g.blocks.as_ref())
+                    .map_or([0..d.count, 0..0], |blocks| blocks.visible(&frustum))
+            } else {
+                [0..d.count, 0..0]
+            };
             let retained = fine.as_ref().and_then(|v| {
                 let g = &v.groups[group_index];
                 g.row
                     .as_ref()
                     .filter(|r| {
+                        #[cfg(feature = "quest-skin-frames")]
+                        if r.ranges != ranges {
+                            return false;
+                        }
                         g.members_same && g.row_storage == row_storage && r.variant == variant
                     })
                     .cloned()
@@ -3488,6 +3720,16 @@ impl GltfGpu {
                 stages.switch(Some(4));
                 let row = Rc::new(PreparedDraw {
                     variant,
+                    position_bytes: if variant.split_position {
+                        let stride = model._shared.geometry[d.primitive]
+                            .as_ref()
+                            .unwrap()
+                            .vertex_stride;
+                        debug_assert_eq!(d.vertex.size() % stride, 0);
+                        d.vertex.size() / stride * 12
+                    } else {
+                        0
+                    },
                     textures: material.textures.clone(),
                     bind: draw_bind,
                     _material_lease: material_lease,
@@ -3496,6 +3738,9 @@ impl GltfGpu {
                     index_format: d.index_format,
                     skin: d.skin.as_ref().map(|s| s.influences.clone()),
                     instance,
+                    #[cfg(feature = "quest-skin-frames")]
+                    ranges,
+                    #[cfg(not(feature = "quest-skin-frames"))]
                     count: d.count,
                     instances: group.len() as u32,
                     records: if self.diagnostics.get() {
@@ -3643,7 +3888,12 @@ impl GltfGpu {
         }
         let mut last_variant = None;
         let mut last_textures = None;
+        let mut submitted = 0;
         for d in prepared.draws.iter() {
+            #[cfg(feature = "quest-skin-frames")]
+            if d.ranges[0].is_empty() {
+                continue;
+            }
             let Some(pipeline) = self.pipelines.get(&d.variant) else {
                 continue;
             };
@@ -3662,10 +3912,17 @@ impl GltfGpu {
             }
             pass.set_bind_group(3, &d.bind, &[]);
             stats.bind_group_changes += 1;
-            pass.set_vertex_buffer(0, d.vertex.slice(..));
+            let next_slot = if d.variant.split_position {
+                pass.set_vertex_buffer(0, d.vertex.slice(..d.position_bytes));
+                pass.set_vertex_buffer(1, d.vertex.slice(d.position_bytes..));
+                2
+            } else {
+                pass.set_vertex_buffer(0, d.vertex.slice(..));
+                1
+            };
             if let Some(binding) = &d.instance {
                 pass.set_vertex_buffer(
-                    1,
+                    next_slot,
                     binding
                         .buffer
                         .slice(binding.offset..binding.offset + binding.bytes),
@@ -3674,43 +3931,54 @@ impl GltfGpu {
                 pass.set_vertex_buffer(1, buffer.slice(..));
             }
             pass.set_index_buffer(d.index.slice(..), d.index_format);
-            pass.draw_indexed(0..d.count, 0, 0..d.instances);
-            stats.draw_calls += 1;
-            stats.instances_drawn += d.instances as u64;
-            stats.triangles_drawn += match d.variant.topology {
-                wgpu::PrimitiveTopology::TriangleList => d.count / 3,
-                wgpu::PrimitiveTopology::TriangleStrip => d.count.saturating_sub(2),
-                _ => 0,
-            } as u64
-                * d.instances as u64;
-            if d.variant.translated {
-                stats.translated_draw_calls += 1;
-                stats.translated_instances += d.instances as u64;
-            }
-            if d.instances > 1 {
-                stats.instanced_draw_calls += 1;
-            }
-            if self.diagnostics.get() {
-                let mut r = self.draw_records.borrow_mut();
-                if r.len() < 20000 {
-                    r.push(DrawRecord {
-                        object: d.records[0].0,
-                        node: d.records[0].1,
-                        primitive: d.records[0].2,
-                        indices: d.count,
-                        instances: d.instances,
-                        objects: d.records.iter().map(|r| r.0).collect(),
-                        view_slot,
-                        shadow: key.shadow,
-                        reflected: key.reflected,
-                        blend: d.variant.blend,
-                        material_mask: key.material_mask,
-                    });
+            #[cfg(not(feature = "quest-skin-frames"))]
+            let ranges = std::iter::once(0..d.count);
+            #[cfg(feature = "quest-skin-frames")]
+            let ranges = d.ranges.clone();
+            for range in ranges {
+                if range.is_empty() {
+                    continue;
+                }
+                let count = range.end - range.start;
+                pass.draw_indexed(range, 0, 0..d.instances);
+                submitted += 1;
+                stats.draw_calls += 1;
+                stats.instances_drawn += d.instances as u64;
+                stats.triangles_drawn += match d.variant.topology {
+                    wgpu::PrimitiveTopology::TriangleList => count / 3,
+                    wgpu::PrimitiveTopology::TriangleStrip => count.saturating_sub(2),
+                    _ => 0,
+                } as u64
+                    * d.instances as u64;
+                if d.variant.translated {
+                    stats.translated_draw_calls += 1;
+                    stats.translated_instances += d.instances as u64;
+                }
+                if d.instances > 1 {
+                    stats.instanced_draw_calls += 1;
+                }
+                if self.diagnostics.get() {
+                    let mut r = self.draw_records.borrow_mut();
+                    if r.len() < 20000 {
+                        r.push(DrawRecord {
+                            object: d.records[0].0,
+                            node: d.records[0].1,
+                            primitive: d.records[0].2,
+                            indices: count,
+                            instances: d.instances,
+                            objects: d.records.iter().map(|r| r.0).collect(),
+                            view_slot,
+                            shadow: key.shadow,
+                            reflected: key.reflected,
+                            blend: d.variant.blend,
+                            material_mask: key.material_mask,
+                        });
+                    }
                 }
             }
         }
         self.counters.set(stats);
-        prepared.draws.len()
+        submitted
     }
 }
 // Replace sample expressions before compilation so absent maps incur no texture
@@ -3722,7 +3990,13 @@ fn material_shader_source(key: ShaderKey) -> String {
         texture_mask,
         shadow,
         opaque_unclipped,
+        solid_mesh,
+        unlit_base,
+        dyed,
+        dissolve,
+        emissive_flow,
         skinned,
+        paired,
         instanced,
         translated,
         single_static_shadow,
@@ -3734,6 +4008,40 @@ fn material_shader_source(key: ShaderKey) -> String {
         include_str!("appearance.wgsl")
     )
     .to_owned();
+    if dyed {
+        // Specialize only the colour pass. Ordinary materials retain their shader.
+        source = source.replace(
+            "return t*material.base*v.color;",
+            "return dye_red(t)*material.base*v.color;",
+        );
+    }
+    if solid_mesh {
+        // This variant excludes sprites, including in the depth-only pass.
+        let start = source
+            .find("    if(material.sprite.x>0.0) {")
+            .expect("sprite vertex");
+        let end = start + source[start..].find("    o.pos=").expect("projection");
+        source.replace_range(start..end, "");
+    }
+    if solid_mesh && !shadow {
+        debug_assert!(opaque_unclipped);
+        // Keep the original texture sample for map specialization below.
+        // Neither the atlas nor the source-glare path applies to these draws.
+        let start = source.find("    var atlas_uv=uv;").expect("atlas start");
+        let end = source[start..].find("fn sample_mr(").expect("atlas end") + start;
+        source.replace_range(
+            start..end,
+            "    let atlas_uv=uv;\n    return textureSample(base_map,base_sampler,atlas_uv);\n}\n",
+        );
+        let start = source
+            .find("    if(material.extra.w==3.0)")
+            .expect("glare start");
+        let end = source[start..]
+            .find("    if(material.extra.w==2.0)")
+            .expect("glare end")
+            + start;
+        source.replace_range(start..end, "");
+    }
     if single_static_shadow && !shadow {
         // Like Three's light/shadow program parameters, specialize only a proven
         // uniform state. Keep the same ordered 3x3 bilinear PCF kernel and bias.
@@ -3760,10 +4068,34 @@ fn material_shader_source(key: ShaderKey) -> String {
 "#);
     }
     if !shadow {
+        #[cfg(all(feature = "quest-shadow-mask", not(target_arch = "wasm32")))]
+        if !single_static_shadow {
+            super::effects::specialize_quest_shadows(&mut source);
+        }
+        #[cfg(all(feature = "quest-shadow-mask", not(target_arch = "wasm32")))]
+        if solid_mesh {
+            // Derivatives and ambient light are already evaluated. A light behind
+            // the surface contributes zero, including its specular term.
+            source = source
+                .replace(
+                    "let h=unit(l+view); let nl=max(dot(n,l),0.0);",
+                    "let nl=max(dot(n,l),0.0); if(nl>0.0) { let h=unit(l+view);",
+                )
+                .replace(
+                    "*scene.lights[i].color*nl*visibility;",
+                    "*scene.lights[i].color*nl*visibility; }",
+                );
+        }
         light_class.specialize(&mut source);
     }
     if skinned {
-        source = source.replacen("@location(8) color:vec4<f32> };", "@location(8) color:vec4<f32>, @location(9) joints0:vec4<u32>, @location(10) joints1:vec4<u32>, @location(11) weights0:vec4<f32>, @location(12) weights1:vec4<f32> };", 1);
+        let inputs = if paired {
+            skin_pair::Pair::specialize(&mut source);
+            "@location(8) color:vec4<f32>, @location(9) joints0:vec2<u32>, @location(11) weights0:vec2<f32> };"
+        } else {
+            "@location(8) color:vec4<f32>, @location(9) joints0:vec4<u32>, @location(10) joints1:vec4<u32>, @location(11) weights0:vec4<f32>, @location(12) weights1:vec4<f32> };"
+        };
+        source = source.replacen("@location(8) color:vec4<f32> };", inputs, 1);
         source = source.replace("    // GPU_SKIN_VERTEX", "    let deformed=skin_vertex(v); local_position=deformed.position; local_normal=deformed.normal; local_tangent=deformed.tangent;");
     } else {
         // Exclude the entire palette/helper declarations from rigid variants.
@@ -3877,7 +4209,7 @@ fn material_shader_source(key: ShaderKey) -> String {
         source = source.replacen(", @location(8) color:vec4<f32>", "", 1);
         source = source.replace("o.color=v.color;", "o.color=vec4<f32>(1.0);");
     }
-    if cheap_fragment && !shadow {
+    if (cheap_fragment || unlit_base) && !shadow {
         let start = source
             .find("fn surface(v:Output,front:bool)->vec4<f32> {")
             .expect("surface entry");
@@ -3885,7 +4217,16 @@ fn material_shader_source(key: ShaderKey) -> String {
             + source[start..]
                 .find("@fragment fn fs_main")
                 .expect("surface end");
-        source.replace_range(start..end, "fn surface(v:Output,front:bool)->vec4<f32> {\n    let base=base_color(v);\n    surface_alpha_clip(v,base.a);\n    return base;\n}\n");
+        // The glTF unlit branch uses the same base sample, alpha test and fog.
+        // Leave the diagnostic flat shader independent of material appearance.
+        let result = if cheap_fragment {
+            "base"
+        } else {
+            "vec4(appearance_color(base.rgb,1.0/v.pos.w),base.a)"
+        };
+        source.replace_range(start..end, &format!(
+            "fn surface(v:Output,front:bool)->vec4<f32> {{\n    let base=base_color(v);\n    surface_alpha_clip(v,base.a);\n    return {result};\n}}\n"
+        ));
     }
     if opaque_unclipped && !shadow {
         // Remove only the color entrypoints' discard call. fs_shadow continues
@@ -3914,6 +4255,45 @@ fn material_shader_source(key: ShaderKey) -> String {
         }
     }
 
+    if emissive_flow {
+        debug_assert!(!instanced && !skinned && !shadow && !dissolve);
+        let end = source.find("    return o;").expect("glTF vertex output");
+        if texture_mask == 1 {
+            // An unlit translucent receiver uses the base sampler alone.
+            source.insert_str(end, include_str!("gltf_water_flow.wgsl"));
+        } else {
+            debug_assert!(texture_mask & 16 != 0);
+            source.insert_str(end, include_str!("gltf_flow.wgsl"));
+            source = source.replace(
+                "return t*material.base*v.color;",
+                "return t*material.base*vec4<f32>(1.0,1.0,1.0,v.color.a);",
+            );
+            source = source.replace(
+                "sample_emissive(v.uv4).rgb*material.emissive.rgb;",
+                "sample_emissive(v.uv4).rgb*material.emissive.rgb*v.color.rgb;",
+            );
+        }
+    }
+    if dissolve {
+        debug_assert!(!instanced && !skinned);
+        // Keep the new interpolator and discard out of every live draw.
+        source = source
+            .replace(
+                "struct Output { @builtin(position)",
+                "struct Output { @location(12) piece:vec3<f32>, @builtin(position)",
+            )
+            .replacen("    o.pos=", "    o.piece=local_position;\n    o.pos=", 1)
+            .replace(
+                "fn surface(v:Output,front:bool)",
+                "fn intact_surface(v:Output,front:bool)",
+            )
+            .replace(
+                "fn fs_shadow(v:Output) {",
+                "fn fs_shadow(v:Output) { if (piece_front(v) <= 0.0) { discard; }",
+            );
+        source.push_str(include_str!("dissolve.wgsl"));
+        source.push_str(include_str!("gltf_dissolve.wgsl"));
+    }
     source
 }
 /// Optional diagnostic work counts. No per-primitive writes in clean runs.
@@ -4132,17 +4512,89 @@ mod sprite_material_shader_tests {
     use super::*;
 
     #[test]
+    fn gltf_rigid_dissolve_programs() {
+        use wgpu::naga::{
+            front::wgsl,
+            valid::{Capabilities, ValidationFlags, Validator},
+        };
+        for (shadow, solid_mesh, unlit_base) in [
+            (false, false, false),
+            (false, true, true),
+            (true, false, false),
+            (true, true, false),
+        ] {
+            let key = ShaderKey {
+                texture_mask: 0,
+                cheap_fragment: false,
+                omit_color: false,
+                shadow,
+                opaque_unclipped: !shadow,
+                solid_mesh,
+                unlit_base,
+                dyed: false,
+                dissolve: true,
+                emissive_flow: false,
+                skinned: false,
+                paired: false,
+                instanced: false,
+                translated: false,
+                single_static_shadow: !shadow,
+                light_class: crate::render_lights::LightClass::from_colors([[1.; 3]; 4], true),
+            };
+            let source = material_shader_source(key);
+            assert!(source.contains("o.piece=local_position;"));
+            let module = wgsl::parse_str(&source)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+            Validator::new(ValidationFlags::all(), Capabilities::all())
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+            let intact = material_shader_source(ShaderKey {
+                dissolve: false,
+                ..key
+            });
+            assert!(!intact.contains("piece_front") && !intact.contains("let twitch"));
+            if !shadow {
+                for texture_mask in [1, 17, 21] {
+                    let flow = material_shader_source(ShaderKey {
+                        dissolve: false,
+                        unlit_base: texture_mask == 1 && solid_mesh,
+                        omit_color: texture_mask == 1,
+                        opaque_unclipped: texture_mask != 1,
+                        solid_mesh: texture_mask != 1 && solid_mesh,
+                        emissive_flow: true,
+                        texture_mask,
+                        ..key
+                    });
+                    if texture_mask == 1 {
+                        assert!(flow.contains("o.uv0 = water"));
+                        assert!(!flow.contains("let twitch"));
+                    } else {
+                        assert!(flow.contains("o.uv4 = v.uv4 + shift;"));
+                        assert!(flow.contains("material.emissive.rgb*v.color.rgb;"));
+                        assert!(flow.contains("vec4<f32>(1.0,1.0,1.0,v.color.a)"));
+                    }
+                    let module = wgsl::parse_str(&flow)
+                        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&flow)));
+                    Validator::new(ValidationFlags::all(), Capabilities::all())
+                        .validate(&module)
+                        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&flow)));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn gltf_sprite_material_shader_variants_validate_without_gpu() {
         use wgpu::naga::{
             front::wgsl,
             valid::{Capabilities, ValidationFlags, Validator},
         };
         for texture_mask in 0..32 {
-            for geometry in 0..4 {
+            for geometry in 0..5 {
                 for shadow in [false, true] {
                     for cheap_fragment in [false, true] {
                         for omit_color in [false, true] {
-                            if geometry == 1 && omit_color {
+                            if matches!(geometry, 1 | 4) && omit_color {
                                 continue;
                             }
                             let key = ShaderKey {
@@ -4151,7 +4603,13 @@ mod sprite_material_shader_tests {
                                 omit_color,
                                 shadow,
                                 opaque_unclipped: true,
-                                skinned: geometry == 1,
+                                solid_mesh: false,
+                                unlit_base: false,
+                                dissolve: false,
+                                emissive_flow: false,
+                                dyed: !shadow && texture_mask & 1 != 0 && matches!(geometry, 1 | 4),
+                                skinned: matches!(geometry, 1 | 4),
+                                paired: geometry == 4,
                                 instanced: geometry == 2,
                                 translated: geometry == 3,
                                 single_static_shadow: !shadow,
@@ -4160,16 +4618,50 @@ mod sprite_material_shader_tests {
                                     true,
                                 ),
                             };
-                            let source = material_shader_source(key);
-                            let context = format!("mask={texture_mask} geometry={geometry} shadow={shadow} cheap={cheap_fragment} colorless={omit_color}");
-                            let module = wgsl::parse_str(&source).unwrap_or_else(|error| {
-                                panic!("{context}: {}", error.emit_to_string(&source))
-                            });
-                            Validator::new(ValidationFlags::all(), Capabilities::all())
-                                .validate(&module)
-                                .unwrap_or_else(|error| {
+                            for (solid_mesh, unlit_base) in
+                                [(false, false), (true, false), (true, true), (false, true)]
+                            {
+                                if unlit_base && (shadow || cheap_fragment || texture_mask > 1) {
+                                    continue;
+                                }
+                                // Exercise dynamic sampling as well as the static-only shader.
+                                let source = material_shader_source(ShaderKey {
+                                    solid_mesh,
+                                    unlit_base,
+                                    single_static_shadow: !solid_mesh && !shadow,
+                                    ..key
+                                });
+                                #[cfg(all(
+                                    feature = "quest-shadow-mask",
+                                    not(target_arch = "wasm32")
+                                ))]
+                                if solid_mesh && !shadow && !cheap_fragment {
+                                    assert!(source.contains("effects.dynamic_shadow_mask["));
+                                }
+                                if solid_mesh && !shadow {
+                                    assert!(!source.contains("surface_alpha_clip(v,"));
+                                    assert!(!source.contains("let clip=material.sprite_atlas"));
+                                }
+                                if unlit_base {
+                                    assert!(!source.contains("let normal_variation="));
+                                    assert!(
+                                        source.contains("appearance_color(base.rgb,1.0/v.pos.w)")
+                                    );
+                                }
+                                if solid_mesh {
+                                    let (vertex, _) = source.split_once("fn sample_base(").unwrap();
+                                    assert!(!vertex.contains("if(material.sprite.x>0.0)"));
+                                }
+                                let context = format!("unlit={unlit_base} solid={solid_mesh} mask={texture_mask} geometry={geometry} shadow={shadow} cheap={cheap_fragment} colorless={omit_color}");
+                                let module = wgsl::parse_str(&source).unwrap_or_else(|error| {
                                     panic!("{context}: {}", error.emit_to_string(&source))
                                 });
+                                Validator::new(ValidationFlags::all(), Capabilities::all())
+                                    .validate(&module)
+                                    .unwrap_or_else(|error| {
+                                        panic!("{context}: {}", error.emit_to_string(&source))
+                                    });
+                            }
                         }
                     }
                 }

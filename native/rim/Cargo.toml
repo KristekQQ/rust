@@ -8,6 +8,13 @@ default = ["android-entry"]
 android-entry = []
 frame-profiling = []
 hand-tracking = []
+thalassa = ["webgpu_wasm/quest-skin-frames", "webgpu_wasm/quest-shadow-mask"]
+thalassa-training = ["thalassa"]
+thalassa-belfry = ["thalassa"]
+thalassa-amber = ["thalassa-belfry"]
+thalassa-porcelain = ["thalassa-belfry"]
+thalassa-porcelain-city = ["thalassa-porcelain"]
+thalassa-mukade = ["thalassa-porcelain", "dep:jni-sys", "dep:ndk-sys"]
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -32,6 +39,8 @@ png = "0.18"
 ndk-glue = "0.7"
 ndk = "0.7"
 android_logger = "0.15"
+jni-sys = { version = "0.3.1", optional = true }
+ndk-sys = { version = "0.4.1", optional = true }
 
 [patch.crates-io]
 wgpu = { path = "../../third_party/wgpu" }

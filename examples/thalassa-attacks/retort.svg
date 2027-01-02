@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="520" height="270" viewBox="0 0 520 270">
+  <title>Á… tady.</title>
+  <filter id="ink" color-interpolation-filters="sRGB">
+    <feComponentTransfer>
+      <feFuncR type="discrete" tableValues="0 1"/>
+      <feFuncG type="discrete" tableValues="0 1"/>
+      <feFuncB type="discrete" tableValues="0 1"/>
+      <feFuncA type="discrete" tableValues="0 1"/>
+    </feComponentTransfer>
+  </filter>
+  <style>#right:target + g > path:first-child{transform:translate(520px,0) scale(-1,1)}</style>
+  <g id="right"/>
+  <g filter="url(#ink)" fill="#fff" stroke="#000" stroke-linejoin="round">
+    <path stroke-width="13" d="M37 69 Q79 13 286 15 Q457 17 498 89 Q522 151 415 192 L477 254 L345 206 Q113 231 36 165 Q-7 121 37 69 Z"/>
+    <path stroke-width="3" fill="none" d="M14 109 Q24 49 151 23 M78 194 Q147 226 277 216 M378 23 Q472 35 503 87"/>
+    <g transform="rotate(-4 260 111)" fill="#000" stroke="none" font-family="Arial Black, Helvetica Neue, Arial, sans-serif" font-weight="900" font-style="italic" text-anchor="middle">
+      <text x="258" y="88" font-size="48" textLength="98" lengthAdjust="spacingAndGlyphs">Á…</text>
+      <text x="258" y="169" font-size="76" textLength="240" lengthAdjust="spacingAndGlyphs">TADY.</text>
+    </g>
+  </g>
+</svg>

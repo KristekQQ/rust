@@ -1,5 +1,8 @@
 // @ts-nocheck -- WebXR browser interfaces are not yet part of TypeScript lib.dom.
 import {PresentationProfile} from './xr-presentation-profile.js';
+const MISSING_POSE = new Float32Array();
+const PHYSICS_START_TIMEOUT_MS = 10_000;
+const PHYSICS_JOB_TIMEOUT_MS = 1_000;
 // Platform adapter only: XR scheduling and canvas transfer. Rust computes views and scene state.
 /** Logical tracked person. Scene objects are equipment, never built-in weapons or body meshes. */
 export class XRPlayer {
@@ -70,6 +73,11 @@ export class WebXRHost extends EventTarget {
     #player;
     get player(){return this.#player;}
     #engine; #canvas; #session = null; #pending = false; #disposed = false;
+    #physicsAssets;
+    #physicsTransport = null;
+    /** @type {import('./engine.d.ts').WebXRHost['physicsWorkerStatus']} */
+    #physicsState = {status:'disabled', jobsSent:0, jobsCompleted:0};
+    get physicsWorkerStatus(){return {...this.#physicsState};}
     #gpuBinding = null; #gpuLayer = null; #gpuSessionUnavailable = false;
     #sharedGl = false;
     #sceneFoveationBinding = null;
@@ -122,8 +130,17 @@ export class WebXRHost extends EventTarget {
     #owns; #object;
     #onEnd = () => this.#cleanup();
     /** @param {any} engine @param {HTMLCanvasElement} canvas
-     * @param {(object: object) => boolean} owns @param {(id: number) => any} object */
-    constructor(engine, canvas, owns = () => false, object = id => id) { super(); this.#engine = engine; this.#canvas = canvas; this.#owns = owns; this.#object = object; this.#player=new XRPlayer(engine,this,owns,object,()=>!this.#disposed); }
+     * @param {(object: object) => boolean} owns @param {(id: number) => any} object
+     * @param {{module?:WebAssembly.Module,bindingsUrl:URL,wasmUrl:URL}} [physicsAssets] */
+    constructor(engine, canvas, owns = () => false, object = id => id, physicsAssets) {
+        super();
+        this.#engine = engine;
+        this.#canvas = canvas;
+        this.#owns = owns;
+        this.#object = object;
+        this.#physicsAssets = physicsAssets;
+        this.#player = new XRPlayer(engine, this, owns, object, () => !this.#disposed);
+    }
     bindController(hand, object, {cutting = false, requireTrigger = true, haptics = false} = {}) {
         if (this.#disposed) throw new Error('WebXR byl ukončen.');
         const index = hand === 'left' ? 0 : hand === 'right' ? 1 : -1;
@@ -160,11 +177,150 @@ export class WebXRHost extends EventTarget {
             [l[l.length>=4?2:0]??0,l[l.length>=4?3:1]??0,r[r.length>=4?2:0]??0],
             !!ray&&!!right.gamepad.buttons[4]?.pressed,changed||!!right?.gamepad?.buttons[5]?.pressed,dt);
     }
-    #updateControllers(session, frame, space, tracking, sample=null) {
+    #combatControls = new Float32Array(11);
+    #updateTrackedCombat(session, frame, space, head, dt) {
         const sources = [...(session.inputSources ?? [])];
+        const hands = ['left', 'right'].map((hand, index) => {
+            const source = sources.find(s => s.handedness === hand && s.gamepad?.mapping === 'xr-standard');
+            // Treat a replacement as a break in tracking, including all button holds.
+            const tracked = !!head && source === this.#sources[index];
+            const locate = inputSpace => {
+                const pose = tracked && inputSpace ? frame.getPose(inputSpace, space) : null;
+                return pose?.emulatedPosition ? null : pose;
+            };
+            return {source, tracked, grip: locate(source?.gripSpace), ray: locate(source?.targetRaySpace)};
+        });
+        const [left, right] = hands;
+        const axes = ({source, grip}) => grip ? source.gamepad.axes : [];
+        const leftAxes = axes(left), rightAxes = axes(right);
+        const lx = leftAxes.length >= 4 ? 2 : 0;
+        const rx = rightAxes.length >= 4 ? 2 : 0;
+        const button = ({source, grip}, index) => grip ? source.gamepad.buttons[index] : undefined;
+        const digital = (hand, index) => {
+            const value = button(hand, index);
+            return value ? Number(value.pressed) : -1;
+        };
+        const controls = this.#combatControls;
+        controls[0] = leftAxes[lx] ?? 0;
+        controls[1] = leftAxes[lx + 1] ?? 0;
+        controls[2] = rightAxes[rx] ?? 0;
+        // Preserve the grip switch through a brief pose-only gap. Rust can
+        // release an existing line without either grip or ray coordinates.
+        const squeeze = ({source, tracked}) => tracked ? source?.gamepad.buttons[1]?.value ?? -1 : -1;
+        controls[3] = squeeze(left);
+        controls[4] = squeeze(right);
+        controls[5] = button(left, 0)?.value ?? -1;
+        controls[6] = button(right, 0)?.value ?? -1;
+        controls[7] = digital(right, 3);
+        controls[8] = digital(right, 4);
+        controls[9] = digital(right, 5);
+        controls[10] = digital(left, 4);
+        const matrix = pose => pose?.transform.matrix ?? MISSING_POSE;
+        this.#engine.rim_update_tracked_xr(matrix(head), matrix(left.grip), matrix(right.grip),
+            matrix(left.ray), matrix(right.ray), controls, dt);
+        this.#sendPhysicsJob();
+        return hands;
+    }
+    #updatePhysicsWorker(session, trackedCombat) {
+        if (!trackedCombat) {
+            if (this.#physicsTransport) this.#stopPhysicsWorker();
+            return;
+        }
+        if (this.#physicsState.status !== 'disabled') return;
+        if (!this.#physicsAssets || typeof Worker !== 'function' ||
+            !this.#engine.rim_physics_start || !this.#engine.rim_physics_take ||
+            !this.#engine.rim_physics_accept || !this.#engine.rim_physics_stop) {
+            this.#stopPhysicsWorker('Tracked RIM physics worker is unavailable');
+            return;
+        }
+        const {module, bindingsUrl, wasmUrl} = this.#physicsAssets;
+        try {
+            const url = new URL('./xr-physics-worker.js', import.meta.url);
+            url.search = bindingsUrl.search;
+            const worker = new Worker(url, {type:'module', name:'rim-xr-physics'});
+            const transport = {worker, pendingId:null, timeout:null};
+            this.#physicsTransport = transport;
+            this.#physicsState.status = 'starting';
+            const isCurrent = () => this.#session === session && this.#physicsTransport === transport;
+            const fail = error => {
+                if (isCurrent()) this.#stopPhysicsWorker(error);
+            };
+            worker.onerror = event => {
+                event.preventDefault();
+                fail(event.message || 'Tracked RIM physics worker crashed');
+            };
+            worker.onmessageerror = () => fail('Could not read the tracked RIM physics worker message');
+            worker.onmessage = ({data}) => {
+                if (!isCurrent()) return;
+                try {
+                    if (data?.kind === 'error') throw new Error(data.error);
+                    if (!this.#engine.rim_tracked_xr_enabled()) {
+                        this.#stopPhysicsWorker();
+                    } else if (data?.kind === 'ready' && this.#physicsState.status === 'starting') {
+                        clearTimeout(transport.timeout);
+                        this.#engine.rim_physics_start();
+                        this.#physicsState.status = 'ready';
+                    } else if (data?.kind === 'result' && transport.pendingId !== null &&
+                        data.id === transport.pendingId && data.bytes instanceof Uint8Array && data.bytes.length) {
+                        clearTimeout(transport.timeout);
+                        this.#engine.rim_physics_accept(data.bytes);
+                        transport.pendingId = null;
+                        this.#physicsState.jobsCompleted++;
+                    } else {
+                        throw new Error('Invalid tracked RIM physics worker response');
+                    }
+                } catch (error) {
+                    fail(error?.message ?? String(error));
+                }
+            };
+            transport.timeout = setTimeout(() => fail('Tracked RIM physics worker startup timed out'), PHYSICS_START_TIMEOUT_MS);
+            const init = {kind:'init', bindingsUrl:bindingsUrl.href, wasmUrl:wasmUrl.href};
+            try {
+                worker.postMessage({...init, module});
+            } catch (error) {
+                if (!module || error?.name !== 'DataCloneError') throw error;
+                worker.postMessage(init);
+            }
+        } catch (error) {
+            this.#stopPhysicsWorker(error?.message ?? String(error));
+        }
+    }
+    #sendPhysicsJob() {
+        const transport = this.#physicsTransport;
+        if (!transport || this.#physicsState.status !== 'ready' || transport.pendingId !== null) return;
+        try {
+            const bytes = this.#engine.rim_physics_take();
+            if (!bytes.length) return;
+            const id = this.#physicsState.jobsSent + 1;
+            transport.pendingId = id;
+            transport.worker.postMessage({kind:'solve', id, bytes}, [bytes.buffer]);
+            this.#physicsState.jobsSent = id;
+            transport.timeout = setTimeout(() => {
+                if (this.#physicsTransport === transport && transport.pendingId === id) {
+                    this.#stopPhysicsWorker('Tracked RIM physics worker job timed out');
+                }
+            }, PHYSICS_JOB_TIMEOUT_MS);
+        } catch (error) {
+            this.#stopPhysicsWorker(error?.message ?? String(error));
+        }
+    }
+    #stopPhysicsWorker(error) {
+        const transport = this.#physicsTransport;
+        this.#physicsTransport = null;
+        if (transport) {
+            clearTimeout(transport.timeout);
+            transport.worker.terminate();
+            try { this.#engine.rim_physics_stop(); }
+            catch { /* The owning WASM instance may already be disposed. */ }
+        }
+        this.#physicsState.status = error ? 'fallback' : 'disabled';
+        if (error) this.#physicsState.error = error;
+    }
+    #updateControllers(session, frame, space, tracking, sample=null, combat=null) {
+        const sources = combat ? [] : [...(session.inputSources ?? [])];
         for (let index = 0; index < 2; index++) {
             const hand = index === 0 ? 'left' : 'right';
-            const source = sources.find(source => source.handedness === hand && source.gripSpace);
+            const source = combat ? combat[index].source : sources.find(source => source.handedness === hand && source.gripSpace);
             if (source !== this.#sources[index]) {
                 this.#engine.xr_update_controller(index,new Float32Array(),false);
                 this.#pressed[index] = null;
@@ -173,10 +329,10 @@ export class WebXRHost extends EventTarget {
                 this.#sources[index] = source;
                 this.#contactActive[index] = false;
             }
-            const pose = tracking && source ? frame.getPose(source.gripSpace, space) : null;
+            const pose = combat ? combat[index].grip : tracking && source ? frame.getPose(source.gripSpace, space) : null;
             if(sample&&source) {
                 if(pose){sample[1]|=index===0?2:4;sample.set(pose.transform.matrix,index===0?24:40);}
-                const aim=tracking&&source.targetRaySpace?frame.getPose(source.targetRaySpace,space):null;
+                const aim=combat?combat[index].ray:tracking&&source.targetRaySpace?frame.getPose(source.targetRaySpace,space):null;
                 if(aim){sample[1]|=index===0?8:16;sample.set(aim.transform.matrix,index===0?56:72);}
                 if(pose&&source.gamepad?.buttons?.[0]?.pressed)sample[2]|=1<<index;
                 if(index===1&&pose&&source.gamepad?.buttons?.[4]?.pressed)sample[3]|=1;
@@ -197,7 +353,7 @@ export class WebXRHost extends EventTarget {
             if (report.removed.length || report.spriteHits?.length) this.dispatchEvent(new CustomEvent('cut', {detail: {...report, pieces: report.pieces.map(this.#object), handedness: hand}}));
             let point = null;
             if (this.#button && pose && source?.targetRaySpace) {
-                const ray = frame.getPose(source.targetRaySpace, space);
+                const ray = combat ? combat[index].ray : frame.getPose(source.targetRaySpace, space);
                 if (ray) {
                     const hit = this.#engine.xr_panel_hit(this.#button.id, ray.transform.matrix);
                     if (hit.length === 3) point = Array.from(hit);
@@ -267,10 +423,12 @@ export class WebXRHost extends EventTarget {
     async isSupported() {
         return !!globalThis.isSecureContext && !!navigator.xr && (this.#engine.renderer_backend() === 'Gl' || (!this.#gpuSessionUnavailable && typeof globalThis.XRGPUBinding === 'function' && this.#engine.xr_gpu_supported())) && await navigator.xr.isSessionSupported('immersive-vr');
     }
-    async enter({resolutionScale=.75,fixedFoveation,sceneFoveation=false,webglPresentation='canvas-transfer',presentationDiagnostics=false}={}) {
+    async enter({resolutionScale=.75,depthFar=100,fixedFoveation,targetFrameRate,sceneFoveation=false,webglPresentation='canvas-transfer',presentationDiagnostics=false}={}) {
         if(!['canvas-transfer','shared-framebuffer'].includes(webglPresentation))throw new RangeError('Unknown WebGL XR presentation path.');
         if(typeof presentationDiagnostics!=='boolean')throw new TypeError('presentationDiagnostics must be boolean.');
         if(typeof sceneFoveation!=='boolean')throw new TypeError('sceneFoveation must be boolean.');
+        if(targetFrameRate!==undefined&&(!Number.isFinite(targetFrameRate)||targetFrameRate<=0))throw new RangeError('Invalid XR frame rate.');
+        if(!Number.isFinite(depthFar)||depthFar<=.05)throw new RangeError('XR depthFar must exceed 0.05 m.');
         if(!Number.isFinite(resolutionScale)||resolutionScale<.5||resolutionScale>1.5)throw new RangeError('XR resolutionScale must be between 0.5 and 1.5.');
         if(fixedFoveation!==undefined&&(!Number.isFinite(fixedFoveation)||fixedFoveation<0||fixedFoveation>1))throw new RangeError('XR fixedFoveation must be between 0 and 1.');
         if (this.#disposed) throw new Error('WebXR byl ukončen.');
@@ -285,6 +443,7 @@ export class WebXRHost extends EventTarget {
         if (gpu && this.#gpuSessionUnavailable) throw new Error('Tento prohlížeč odmítl WebGPU ve VR. Aktualizujte Meta Quest Browser, nebo použijte odkaz WebGL / WebXR.');
         if (gpu && !this.#engine.xr_gpu_supported()) throw new Error('WebGPU XR vyžaduje kompatibilní adaptér. Použijte WebGL.');
         this.lastError = undefined;
+        this.#physicsState = {status:'disabled', jobsSent:0, jobsCompleted:0};
         this.#pending = true;
         let session;
         try {
@@ -321,7 +480,7 @@ export class WebXRHost extends EventTarget {
                     colorFormat:this.#engine.xr_gpu_color_format(), depthStencilFormat:'depth32float', textureUsage:GPUTextureUsage.RENDER_ATTACHMENT, scaleFactor:resolutionScale,
                 });
                 if(fixedFoveation!==undefined&&typeof this.#gpuLayer.fixedFoveation==='number')this.#gpuLayer.fixedFoveation=fixedFoveation;
-                session.updateRenderState({layers:[this.#gpuLayer],depthNear:0.05,depthFar:100});
+                session.updateRenderState({layers:[this.#gpuLayer],depthNear:0.05,depthFar});
             } else {
                 const sceneFoveationAvailable=typeof globalThis.XRWebGLBinding==='function'&&typeof globalThis.XRWebGLBinding.prototype.foveateBoundTexture==='function';
                 if(webglPresentation==='shared-framebuffer'&&sceneFoveation&&!sceneFoveationAvailable) {
@@ -344,7 +503,7 @@ export class WebXRHost extends EventTarget {
                 layer = new XRWebGLLayer(session, gl, { alpha: false, depth: false, antialias: false, framebufferScaleFactor: resolutionScale });
                 if(fixedFoveation!==undefined&&typeof layer.fixedFoveation==='number')layer.fixedFoveation=fixedFoveation;
                 if(this.#sharedGl&&(layer.antialias!==false||gl.getContextAttributes?.()?.antialias!==false||gl.isContextLost()))throw new Error('Shared WebGL XR requires a live single-sampled context and layer.');
-                session.updateRenderState({ baseLayer: layer, depthNear: 0.05, depthFar: 100 });
+                session.updateRenderState({ baseLayer: layer, depthNear: 0.05, depthFar });
                 if(sceneFoveation&&this.#sharedGl) {
                     try {
                         const Binding=globalThis.XRWebGLBinding;
@@ -374,14 +533,20 @@ export class WebXRHost extends EventTarget {
             if (!gpu && presentationDiagnostics) this.#profile=new PresentationProfile({rendererGl:this.#canvas.getContext('webgl2'),xrGl:gl});
             this.#engine.xr_set_presenting(true);
             this.#trackingActive = true;
-            let firstFrame = true;
+            let firstFrame = true, acquisitionMisses = 0;
+            // A hint, never a condition for entering VR. Other games keep the system rate.
+            if(targetFrameRate && session.frameRate!==targetFrameRate &&
+                session.supportedFrameRates?.includes(targetFrameRate) && session.updateTargetFrameRate){
+                try { void session.updateTargetFrameRate(targetFrameRate).catch(()=>{}); }
+                catch { /* Runtime may withdraw a rate during session setup. */ }
+            }
             // Bounded diagnostics: measure delivered XR cadence and CPU submission,
             // never stall the GPU or confuse CPU time with GPU execution time.
             let warmupFrames=60,perfFrames=0,perfElapsed=0,perfCpu=0,perfReports=0;
             const sessionId=Date.now();
             const runtimeSettings=()=>({
                 sessionId,
-                resolutionScale,
+                resolutionScale,depthFar,
                 frameRate:Number.isFinite(session.frameRate)?session.frameRate:null,
                 supportedFrameRates:session.supportedFrameRates?Array.from(session.supportedFrameRates):null,
                 fixedFoveation:(gpu?this.#gpuLayer:layer)?.fixedFoveation??null,
@@ -394,31 +559,55 @@ export class WebXRHost extends EventTarget {
             const frame = (time, xrFrame) => {
                 this.#frame = null;
                 if (this.#session !== session) return;
+                if(session.visibilityState==='hidden'){
+                    this.#previous=null;
+                    this.#frame=session.requestAnimationFrame(frame);
+                    return;
+                }
                 try {
                     this.#profile?.beginFrame(time);
                     const cpuStart=performance.now();
                     const elapsed=this.#previous===null?0:time-this.#previous;
                     const pose = xrFrame.getViewerPose(space);
                     const firstGpuEyes=firstFrame&&gpu?[]:null;
+                    const timeStep = Math.max(0, elapsed / 1000);
                     const tracked = !!pose && (!session.visibilityState || session.visibilityState === 'visible');
-                    this.#updateLocomotion(session, xrFrame, space, pose, tracked, this.#previous === null ? 0 : Math.max(0, (time - this.#previous) / 1000));
-                    this.#engine.xr_begin_frame(this.#previous === null ? 0 : Math.max(0, (time - this.#previous) / 1000));
+                    const trackedCombat = this.#engine.rim_tracked_xr_enabled?.();
+                    this.#updatePhysicsWorker(session, trackedCombat);
+                    const head = tracked && (!trackedCombat || !pose.emulatedPosition) ? pose : null;
+                    const combat = trackedCombat ? this.#updateTrackedCombat(session, xrFrame, space, head, timeStep) : null;
+                    if (!combat) this.#updateLocomotion(session, xrFrame, space, pose, tracked, timeStep);
+                    this.#engine.xr_begin_frame(timeStep);
                     this.#previous = time;
-                    const round = this.roundState;
+                    const round = trackedCombat ? null : this.roundState;
                     if (round?.finished && !this.#roundEnded) {
                         this.#roundEnded = true;
                         this.dispatchEvent(new CustomEvent('roundend', {detail: round}));
                     }
-                    this.#engine.xr_update_head(tracked ? pose.transform.matrix : new Float32Array());
+                    this.#engine.xr_update_head(head?.transform.matrix ?? MISSING_POSE);
                     const sample=this.#simulationHandler?this.#simulationSample:null;
                     if(sample){sample.fill(0);sample[0]=tracked?elapsed/1000:0;sample[3]=this.#simulationReset?4:0;this.#simulationReset=false;if(tracked){sample[1]=1;sample.set(pose.transform.matrix,8);}}
-                    this.#updateControllers(session, xrFrame, space, tracked, sample);
+                    this.#updateControllers(session, xrFrame, space, tracked, sample, combat);
                     if(sample)this.#simulationHandler(sample);
                     this.#engine.xr_prepare_gameplay?.();
                     if (gpu) {
                         const images=[];
                         if (pose) for (const view of pose.views) {
-                            const image = this.#gpuBinding.getViewSubImage(this.#gpuLayer, view);
+                            let image;
+                            try {
+                                image=this.#gpuBinding.getViewSubImage(this.#gpuLayer,view);
+                            } catch(error) {
+                                // Quest can briefly withhold the projection texture on wake.
+                                // Discard the whole eye pair. No browser image survives this frame.
+                                if(error?.name!=='OperationError'||!/acquire.*projection layer texture/i.test(error.message)||++acquisitionMisses>3)throw error;
+                                this.#engine.xr_finish_frame();
+                                if(firstFrame)eyeViewports.length=0;
+                                // Gameplay already ticked. A zero delta on the next pose
+                                // would release the held hooks and cancel button edges.
+                                perfFrames=0;perfElapsed=0;perfCpu=0;
+                                this.#frame=session.requestAnimationFrame(frame);
+                                return;
+                            }
                             const viewDescriptor=image.getViewDescriptor();
                             if(firstFrame)eyeViewports.push({eye:view.eye,width:image.viewport.width,height:image.viewport.height});
                             try {
@@ -439,7 +628,10 @@ export class WebXRHost extends EventTarget {
                                 throw new Error(`${error} · XR attachments: ${JSON.stringify(attachment)}`,{cause:error});
                             }
                         }
-                        if(images.length)this.#engine.xr_present_gpu_frame(images);
+                        if(images.length){
+                            this.#engine.xr_present_gpu_frame(images);
+                            acquisitionMisses=0;
+                        }
                     } else if(this.#sharedGl) {
                         const viewports=[];
                         if(pose)for(const [index,view] of pose.views.entries()) {
@@ -521,6 +713,7 @@ export class WebXRHost extends EventTarget {
         const session = this.#session;
         if (!session) return;
         this.#session = null;
+        this.#stopPhysicsWorker();
         this.#trackingActive = false;
         if (this.#frame !== null) session.cancelAnimationFrame(this.#frame);
         session.removeEventListener('end', this.#onEnd);

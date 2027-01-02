@@ -425,7 +425,16 @@ mod tests {
     }
     #[test]
     fn effects_uniform_layout_matches_wgsl() {
+        #[cfg(not(all(feature = "quest-shadow-mask", not(target_arch = "wasm32"))))]
         assert_eq!(std::mem::size_of::<EffectsUniforms>(), 368);
+        #[cfg(all(feature = "quest-shadow-mask", not(target_arch = "wasm32")))]
+        {
+            assert_eq!(std::mem::size_of::<EffectsUniforms>(), 496);
+            assert_eq!(
+                std::mem::offset_of!(EffectsUniforms, dynamic_shadow_mask),
+                368
+            );
+        }
         assert_eq!(
             std::mem::offset_of!(EffectsUniforms, reflection_matrix),
             256
@@ -486,6 +495,8 @@ pub struct EffectsUniforms {
     pub params: [f32; 4],
     /// Per-light bit mask: static=1, dynamic=2. Empty maps are fully lit.
     pub shadow_layers: [u32; MAX_LIGHTS],
+    #[cfg(all(feature = "quest-shadow-mask", not(target_arch = "wasm32")))]
+    pub(super) dynamic_shadow_mask: super::effects::quest_shadow_mask::ShadowRows,
 }
 impl Default for EffectsUniforms {
     fn default() -> Self {
@@ -495,6 +506,8 @@ impl Default for EffectsUniforms {
             clip_plane: [0.0; 4],
             params: [0.0, 0.0, 0.0, 0.00005],
             shadow_layers: [0; MAX_LIGHTS],
+            #[cfg(all(feature = "quest-shadow-mask", not(target_arch = "wasm32")))]
+            dynamic_shadow_mask: super::effects::quest_shadow_mask::FULL_SHADOW_MASK,
         }
     }
 }

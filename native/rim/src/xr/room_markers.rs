@@ -1,6 +1,9 @@
-//! World-space calibration guides rendered above the reconstructed room.
+//! Stereo overlay geometry for room calibration and head-following status.
 use super::{CalibrationNotice, ControllerGuide, FloorGuide};
 use glam::{Mat4, Vec2, Vec3};
+
+#[cfg(feature = "thalassa-belfry")]
+mod boss_hp;
 
 const MAX_FLOOR_DISTANCE: f32 = 8.;
 const MIN_FLOOR_DISTANCE: f32 = 0.05;
@@ -159,6 +162,17 @@ impl RoomMarkers {
 
     pub(super) fn clear(&mut self) {
         self.vertices.clear();
+    }
+
+    #[cfg(feature = "thalassa-belfry")]
+    pub(super) fn prepare_boss_hp(
+        &mut self,
+        head: Mat4,
+        health: (u32, u32),
+        trail: f32,
+        skills: webgpu_wasm::rim_game::duel::BladeSkills,
+    ) {
+        boss_hp::prepare(self, head, health, trail, skills);
     }
 
     pub(super) fn prepare_controller(&mut self, guide: ControllerGuide, head: Mat4) {
@@ -337,29 +351,45 @@ impl RoomMarkers {
         pixel: f32,
         color: Color,
     ) {
+        let panel = Panel { center, right, up };
+        let half_width = label_width(text, pixel) * 0.5;
+        self.rect(
+            panel,
+            Vec2::new(-half_width - pixel, -3.4 * pixel),
+            Vec2::new(half_width + pixel, 3.4 * pixel),
+            DARK,
+        );
+        self.label_text(text, panel, pixel, color);
+    }
+
+    fn label_text(&mut self, text: &[u8], panel: Panel, pixel: f32, color: Color) {
         debug_assert!(!text.is_empty() && text.len() <= 24);
-        let half_width = (text.len() * 4 - 1) as f32 * 0.5;
-        let point = |x, y| center + pixel * (right * x + up * y);
-        let box_at = |left, right, bottom, top| {
-            [
-                point(left, bottom),
-                point(right, bottom),
-                point(right, top),
-                point(left, top),
-            ]
-        };
-        self.quad(box_at(-half_width - 1., half_width + 1., -3.4, 3.4), DARK);
+        let half_width = label_width(text, pixel) * 0.5;
         for (index, &letter) in text.iter().enumerate() {
             for (row, bits) in glyph(letter).into_iter().enumerate() {
                 for column in 0..3 {
                     if bits & (1 << (2 - column)) != 0 {
-                        let x = (index * 4 + column) as f32 - half_width;
-                        let y = 1.5 - row as f32;
-                        self.quad(box_at(x, x + 1., y, y + 1.), color);
+                        let min = Vec2::new(
+                            (index * 4 + column) as f32 * pixel - half_width,
+                            (1.5 - row as f32) * pixel,
+                        );
+                        self.rect(panel, min, min + Vec2::splat(pixel), color);
                     }
                 }
             }
         }
+    }
+
+    fn rect(&mut self, panel: Panel, min: Vec2, max: Vec2, color: Color) {
+        self.quad(
+            [
+                panel.at(min),
+                panel.at(Vec2::new(max.x, min.y)),
+                panel.at(max),
+                panel.at(Vec2::new(min.x, max.y)),
+            ],
+            color,
+        );
     }
 
     pub(super) fn encode(
@@ -516,6 +546,10 @@ impl Panel {
     }
 }
 
+fn label_width(text: &[u8], pixel: f32) -> f32 {
+    (text.len() * 4 - 1) as f32 * pixel
+}
+
 fn diagram_points(corners: [[f32; 3]; 4]) -> Option<[Vec2; 4]> {
     let points = corners.map(|[x, _, z]| Vec2::new(x, -z));
     if points.iter().any(|point| !point.is_finite()) {
@@ -534,6 +568,7 @@ fn diagram_points(corners: [[f32; 3]; 4]) -> Option<[Vec2; 4]> {
 
 fn glyph(letter: u8) -> [u8; 5] {
     match letter {
+        b'0' => [7, 5, 5, 5, 7],
         b'1' => [2, 6, 2, 2, 7],
         b'2' => [6, 1, 2, 4, 7],
         b'3' => [6, 1, 2, 1, 6],
@@ -542,6 +577,7 @@ fn glyph(letter: u8) -> [u8; 5] {
         b'6' => [3, 4, 7, 5, 7],
         b'7' => [7, 1, 2, 2, 2],
         b'8' => [7, 5, 7, 5, 7],
+        b'9' => [7, 5, 7, 1, 6],
         b'/' => [1, 1, 2, 4, 4],
         b'A' => [2, 5, 7, 5, 5],
         b'B' => [6, 5, 6, 5, 6],

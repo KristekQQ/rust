@@ -66,6 +66,8 @@ fn build_surface(
         label: Some("scene shader"),
         source: wgpu::ShaderSource::Wgsl(
             concat!(
+                include_str!("dissolve.wgsl"),
+                "\n",
                 include_str!("../shader.wgsl"),
                 "\n",
                 include_str!("appearance.wgsl")
@@ -161,6 +163,8 @@ pub fn build_lines(
         label: Some("scene shader"),
         source: wgpu::ShaderSource::Wgsl(
             concat!(
+                include_str!("dissolve.wgsl"),
+                "\n",
                 include_str!("../shader.wgsl"),
                 "\n",
                 include_str!("appearance.wgsl")

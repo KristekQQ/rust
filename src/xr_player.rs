@@ -1,6 +1,6 @@
 //! Generic Rust-owned XR tracking, independent of optional scene-object bindings.
 use crate::scene::{CutReport, SceneManager};
-use crate::xr_input::{valid_pose, TrackedController};
+use crate::xr_input::{rigid_pose, valid_world_pose, TrackedController};
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use std::collections::{BTreeSet, VecDeque};
 
@@ -171,7 +171,7 @@ impl XrPlayer {
         hand < 2
             && self.pet_hands[hand].is_some_and(|(id, _)| scene.object_exists(id))
             && pose.is_some_and(|grip| {
-                valid_pose(grip)
+                valid_world_pose(grip, self.reference)
                     && self.head.is_some_and(|head| {
                         self.petting_override.map_or_else(
                             || {
@@ -226,7 +226,7 @@ impl XrPlayer {
     }
 
     pub fn set_reference(&mut self, reference: Mat4) {
-        if valid_pose(reference) {
+        if rigid_pose(reference) {
             self.reference = reference;
         }
     }
@@ -275,7 +275,7 @@ impl XrPlayer {
         {
             self.head_binding = None;
         }
-        let invalid = pose.is_some_and(|pose| !valid_pose(pose));
+        let invalid = pose.is_some_and(|pose| !valid_world_pose(pose, self.reference));
         self.head = pose
             .filter(|_| !invalid)
             .map(|matrix| TrackedPoseState { matrix, speed: 0. });
@@ -356,7 +356,7 @@ impl XrPlayer {
                 scene.set_object_position(id, HIDDEN);
             }
         }
-        if pose.is_some_and(|pose| !valid_pose(pose)) {
+        if pose.is_some_and(|pose| !valid_world_pose(pose, self.reference)) {
             self.hands[hand] = None;
             self.hand_speeds[hand] = GripSpeed::default();
             self.controllers[hand].reset(scene);
@@ -401,6 +401,7 @@ impl XrPlayer {
             dt,
             Some(speed),
             mesh_cuts,
+            self.reference,
         )
     }
 
@@ -427,6 +428,46 @@ impl XrPlayer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xr_player_room_limit_is_relative_to_locomotion_at_map_edges() {
+        let mut scene = SceneManager::default();
+        let mut player = XrPlayer::default();
+        let ids = [scene.add_cube(HIDDEN), scene.add_cube(HIDDEN)];
+        for (i, id) in ids.into_iter().enumerate() {
+            player.bind_hand(&mut scene, i, Some(id), false).unwrap();
+        }
+        for side in [-1., 1.] {
+            let origin = Mat4::from_translation(Vec3::new(136. * side, 17., 148. * side))
+                * Mat4::from_rotation_y(0.85);
+            player.set_reference(origin);
+            let head = origin * Mat4::from_translation(Vec3::Y * 1.65);
+            player.update_head(&mut scene, Some(head)).unwrap();
+            for (i, id) in ids.into_iter().enumerate() {
+                let grip =
+                    origin * Mat4::from_translation(Vec3::new(i as f32 * 0.6 - 0.3, 1.3, -0.5));
+                player
+                    .update_hand(&mut scene, i, Some(grip), true, 1. / 90.)
+                    .unwrap();
+                assert!(
+                    scene.objects()[&id]
+                        .transform
+                        .position
+                        .distance(grip.w_axis.truncate())
+                        < 0.001
+                );
+            }
+            for bad in [
+                Mat4::from_translation(Vec3::X * 101.),
+                Mat4::from_scale(Vec3::splat(1.5)),
+            ] {
+                assert!(player.update_head(&mut scene, Some(origin * bad)).is_err());
+                assert!(player
+                    .update_hand(&mut scene, 1, Some(origin * bad), false, 1. / 90.)
+                    .is_err());
+            }
+        }
+    }
 
     #[test]
     fn xr_player_pet_hand_tracks_combined_wrist_rotations() {

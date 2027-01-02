@@ -5,7 +5,7 @@ struct Uniforms {
     light_position: vec4<f32>,
     light_color: vec4<f32>,
     params: vec4<f32>,
-    mask_params: vec4<f32>,
+    effect_params: vec4<f32>,
     shadow_view_projection: mat4x4<f32>,
     // shadow-enabled, extinction density, max ray range, scattering exposure
     volume_params: vec4<f32>,
@@ -47,7 +47,7 @@ fn inside(uv: vec2<f32>) -> bool { return all(uv > vec2(0.0)) && all(uv < vec2(1
 fn scene_at(uv: vec2<f32>) -> vec4<f32> { return textureSampleLevel(scene_texture, scene_sampler, uv, 0.0); }
 fn reflection_mask_at(position: vec3<f32>) -> f32 {
     if uniforms.camera.w < 0.5 { return 1.0; }
-    let mask_uv = (position.xz - uniforms.mask_params.xy) / uniforms.mask_params.zw + vec2(0.5);
+    let mask_uv = (position.xz - uniforms.effect_params.xy) / uniforms.effect_params.zw + vec2(0.5);
     if !all(mask_uv >= vec2(0.0)) || !all(mask_uv <= vec2(1.0)) { return 0.0; }
     return textureSampleLevel(reflection_mask, scene_sampler, mask_uv, 0.0).r;
 }
@@ -348,6 +348,200 @@ fn fxaa_luma(color: vec3<f32>) -> f32 {
 fn fxaa_at(uv: vec2<f32>, pixel: vec2<f32>) -> vec3<f32> {
     return scene_at(clamp(uv, pixel * 0.5, vec2(1.0) - pixel * 0.5)).rgb;
 }
+// Draw a tapered stroke from the actual blade contact through the moving
+// collar. Projecting both ends makes the stroke follow reversed shots too.
+// A dry, tapered mark follows three samples of the *moving tip*. Evaluate
+// the arc across the chord rather than approximating the cut with a fixed slash.
+fn swing_ink(value:f32, uv:vec2f, aspect:f32) -> f32 {
+    let metric=vec2f(aspect,1.);
+    let tip=uniforms.effect_params.zw;
+    let history=uniforms.volume_params;
+    let chord=(history.zw-tip)*metric;
+    let len=length(chord);
+    if len<0.008 || len>1.3 { return value; }
+    let dir=chord/len;
+    let n=vec2f(-dir.y,dir.x);
+    let rel=(uv-tip)*metric;
+    let t=dot(rel,dir)/len;
+    if t<0. || t>1. {return value;}
+    let arch=4.*t*(1.-t);
+    let bend=clamp(dot((history.xy-tip)*metric,n),-0.31*len,0.31*len);
+    let d=dot(rel,n)-arch*bend;
+    let unit=min(0.012,0.069*len);
+    let ink=unit*(1.-t)*(0.76+0.68*arch);
+    let split=abs(d+unit*(1.9+1.6*arch));
+    if abs(d)<ink {return 1.;}
+    if abs(d)<1.70*ink || split<0.39*ink {return 0.;}
+    if abs(d-unit*(2.3+2.6*t))<0.20*ink {return 1.;}
+    return value;
+}
+
+// A foreshortened cut along the visible path of the striking blade. Project
+// distance and width by the same reciprocal depth. Only its leading point
+// moves. The impact, incision and opening all use the same fixed line.
+fn strike_ink(value: f32, uv: vec2f, aspect: f32, strength: f32) -> f32 {
+    let path = uniforms.volume_params;
+    let dir = path.zw;
+    if dot(dir,dir)<0.5 {return value;}
+    let p = (uv-path.xy)*vec2f(aspect,1.);
+    let s = dot(p,dir);
+    let cross_axis = dot(p,vec2f(-dir.y,dir.x));
+    let distance = abs(cross_axis);
+    let phase = uniforms.effect_params.z;
+    let rush = min(phase,1.);
+    let depth = 1. - 0.88*rush;
+    let recede = 1. - smoothstep(1.05,3.8,phase);
+    // Only the forward tip advances. The short tail recedes into the
+    // impact instead of throwing a second spear against the swing.
+    let front = (0.10+0.22*rush)/depth;
+    let rear = mix(0.075,0.018,rush);
+    let width = min(0.122,0.023/depth)*recede;
+    if distance > 0.24 || s < -rear || s > front || recede <= 0. {return value;}
+
+    // Black peels of ink on both sides of the cutting edge. The asymmetric
+    // spearhead grows broad near the viewer, with the point still razor thin.
+    let u = clamp(s/front,0.,1.);
+    let v = clamp(-s/rear,0.,1.);
+    let nib = min(1., (1.-u)*4.6)*(1.-v*v);
+    let swell = (0.34 + 1.32*u*(1.-0.32*u))*nib;
+    let dry = fract(floor(s*uniforms.params.w*0.41)*0.618034);
+    let body = width*swell;
+    let border = (0.007+0.003*dry)*nib*recede;
+    let keel = body*(0.54+0.18*u);
+    let slit = distance - keel;
+    var ink = value;
+    if distance < body+border {ink=0.;}
+    if slit < 0. {ink=1.;}
+    // A second narrow nib and broken parallel streaks run out of the
+    // very same point, rather than a radial cloud that hides the cut.
+    let lead = max(s,0.);
+    let g = clamp(lead/(0.055+front),0.,1.);
+    let ridge = (0.014+0.14*g)*nib*recede + 0.90*body;
+    let feather = abs(cross_axis-ridge);
+    let lower = abs(cross_axis+0.90*ridge);
+    let taper = (0.004+0.010*rush)*nib*recede;
+    if s>0. && (feather < taper || lower < 0.51*taper) {ink=0.;}
+    if s>0. && feather<0.37*taper {ink=1.;}
+    if abs(cross_axis-0.31*body)<0.054*body && u>0.30 && u<0.96 {ink=0.;}
+    // A sharp reflection at the contact crosses the main edge briefly.
+    let h = (1.-smoothstep(0.42,1.54,phase))*strength;
+    let tip = abs(s+cross_axis*0.24) + 0.105*distance;
+    if tip < 0.014*h {ink=0.;}
+    if tip < 0.009*h || distance<0.003*nib*recede {ink=1.;}
+    return ink;
+}
+// Two inks, including the folds of the cloak and the fine chain links.
+// A sparse diagonal cut in the shadow boundary replaces the grey screen.
+fn ink_silhouette(rgb: vec3f, luma: f32, levels: vec3f, px: vec2f) -> f32 {
+    let dye = max(0.,sqrt(max(0.,rgb.r))-luma);
+    let value = luma+0.58*dye;
+    let dark = levels.z-levels.y;
+    let light = levels.y-levels.x;
+    let contrast = levels.z-levels.x;
+    // Ink the dark side of a crease. Cut a narrow white rim into dark
+    // steel on the lit side so a black gauntlet reads against a black coat.
+    if contrast > 0.067 && dark > 0.039 + 0.23*light { return 0.; }
+    if light > 0.083 && light > 1.6*dark && value > 0.13 { return 1.; }
+    let nib = abs(fract((px.x+0.61*px.y)/10.5)-0.5);
+    let cut = select(0.239,0.183,nib < 0.085);
+    let hatch = select(cut,0.285,nib > 0.426);
+    return step(hatch-0.025*smoothstep(0.03,0.14,dye),value);
+}
+// Reuse the pre-filter FXAA neighbourhood for ink lines. No additional
+// colour fetches or postprocess pass. The blade overlay follows the same wipe.
+fn focus_grade(rgb: vec3<f32>, uv: vec2<f32>, levels: vec3f) -> vec3<f32> {
+    let focus = uniforms.effect_params;
+    if focus.x == 0.0 { return rgb; }
+    // -1..0 incoming hit, 0..1 selective color, 2..4 ink wipe.
+    let wipe = focus.x - 2.0;
+    let page = wipe > 0.0;
+    let panel = focus.x < 0.0 || page;
+    let aspect = uniforms.params.z / uniforms.params.w;
+    let pivot = select(focus.zw, uniforms.volume_params.xy, wipe>=1. && focus.y>0.);
+    let p = (uv - pivot) * vec2(aspect, 1.0);
+    let r2 = dot(p,p);
+    let v = (uv - vec2(0.5)) * vec2(1.48,1.34);
+    let border = smoothstep(0.11, 0.88, dot(v,v));
+    let luma = fxaa_luma(rgb);
+    // A soft toe keeps detail in the shadows of the black porcelain.
+    let paper = mix(luma, smoothstep(0.045, 0.86 - 0.11 * focus.y, luma), 0.77);
+    var mono = paper * paper * (1.0 - 0.63 * border);
+    if panel && !page {
+        // A diagonal halftone in the midtones of the brief impact panel.
+        // The dot screen is pinned to the pixels, not the moving geometry.
+        let px = uv * uniforms.params.zw;
+        let grid = fract(vec2(px.x + px.y, px.y - px.x) / 7.5) - vec2(0.5);
+        let value = smoothstep(0.115, 0.62, luma);
+        let dot_size = (1.0 - value) * 0.26;
+        let screen = smoothstep(dot_size - 0.045, dot_size + 0.045, dot(grid,grid));
+        let tone = mix(value,screen,0.65 * value * (1.0 - value) * 4.0);
+        mono = mix(mono, tone * (1.0 - 0.75 * border), focus.y);
+    }
+    // Preserve crimson cloth close to the action and luminous yellow at
+    // the focus. The falloff keeps distant roofs and torches monochrome.
+    let crimson = smoothstep(0.014, 0.092, rgb.r - 1.48 * max(rgb.g,rgb.b))
+        * (1.0 - smoothstep(0.16,0.38,r2));
+    let gold = smoothstep(0.038,0.20,min(rgb.r,rgb.g) - rgb.b)
+        * smoothstep(0.11,0.38,rgb.r) * (1.0 - smoothstep(0.035,0.145,r2));
+    if page { mono = ink_silhouette(rgb,luma,levels,uv*uniforms.params.zw); }
+    // Narrow, uneven ink strokes grow in from the frame on contact. The
+    // angular pattern has no time noise and leaves the contact patch clear.
+    if focus.y > 0.0 && r2 > 0.025 {
+        let angle = atan2(p.y,p.x) * (132.0 / 6.2831853) + 66.0;
+        let lane = floor(angle);
+        let key = fract(lane * 0.618034 + lane * lane * 0.0311);
+        if page {
+            // Taper the width as the burst recedes. Fading its opacity
+            // would print grey on the two-colour page.
+            let margin = smoothstep(0.075+0.17*key,0.39+0.11*key,r2);
+            if abs(fract(angle)-0.5) < 0.172*margin*focus.y {
+                mono = step(0.62,key);
+            }
+        } else {
+            let start = select(0.064 + key * 0.26, 0.025 + key * 0.15, panel);
+            let reach = smoothstep(start, start + select(0.34, 0.21, panel), r2);
+            let width = select(0.135, 0.27, panel);
+            let stroke = 1.0 - smoothstep(0.01, 0.045 + width * reach, abs(fract(angle) - 0.5));
+            mono = mix(mono,select(0.002,0.88,key > 0.76),0.84 * stroke * reach * focus.y);
+        }
+    }
+    if page {
+        if focus.y < 0. { mono = swing_ink(mono,uv,aspect); }
+        if wipe>=1. && focus.y > 0. { mono = strike_ink(mono,uv,aspect,focus.y); }
+        if wipe>1. {
+            let d=page_cut(uv,aspect,wipe-1.,uniforms.volume_params);
+            if d<0. {return rgb;}
+            // Parallel white core and broken black bevel, with no grey fade.
+            let line=max(1.35/uniforms.params.w,0.0032)*(2.-wipe);
+            if d<line {return vec3f(1.);}
+            if d<line*2.15 {return vec3f(0.);}
+            return vec3f(mono);
+        }
+        // The middle of one broad brush leads its ends. Group fibres into
+        // tapering tufts so the stroke reads at different resolutions.
+        // Keep this boundary in sync with the late blade draw.
+        let row = uv.y*97.;
+        let grain = fract(floor(row)*0.618034 + floor(row*0.25)*0.314159);
+        let fibre = 1.-abs(2.*fract(row)-1.);
+        let x = uv.x+0.16*(uv.y-0.5)+0.22+0.19*(uv.y-0.46)*(uv.y-0.46);
+        let front = x-1.49*min(wipe,1.);
+        let tip = front-(0.008+0.064*grain*grain*grain)*fibre;
+        if tip > 0. { return rgb; }
+        // Trace the geometry on paper before the shadow fills arrive.
+        // These are the same FXAA samples used by the finished page.
+        if front > -0.075-0.043*grain*fibre {
+            let outline = levels.z-levels.x > 0.068 && levels.z-levels.y > 0.032;
+            mono = select(1.,0.,outline);
+        }
+        if tip > -0.016 || abs(front+0.029) < 0.0019 ||
+           (grain > 0.84 && front > -0.100*fibre) { mono = 0.; }
+        if abs(front+0.006)<0.0016 && grain<0.76 { mono = 1.; }
+        return vec3(mono);
+    }
+    let accent = rgb * (1.15 + 0.25 * focus.y);
+    let keep = select(max(crimson, gold), 0.0, panel);
+    return mix(rgb, mix(vec3(mono), accent, keep), abs(focus.x));
+}
 @fragment fn fs_fxaa(input: Output) -> @location(0) vec4<f32> {
     let source = scene_at(input.uv);
     let alpha = select(source.a, 1.0, uniforms.params.y > 0.5);
@@ -359,7 +553,8 @@ fn fxaa_at(uv: vec2<f32>, pixel: vec2<f32>) -> vec3<f32> {
     let center = fxaa_luma(source.rgb);
     let low = min(center, min(min(nw, ne), min(sw, se)));
     let high = max(center, max(max(nw, ne), max(sw, se)));
-    if high - low < max(0.03125, high * 0.125) { return vec4(source.rgb, alpha); }
+    let levels = vec3f(low,center,high);
+    if high - low < max(0.03125, high * 0.125) { return vec4(focus_grade(source.rgb, input.uv, levels), alpha); }
     // Follow the local edge, with an eight-texel maximum footprint.
     var direction = vec2(-(nw + ne - sw - se), nw + sw - ne - se);
     let reduction = max((nw + ne + sw + se) * 0.03125, 0.0078125);
@@ -368,5 +563,6 @@ fn fxaa_at(uv: vec2<f32>, pixel: vec2<f32>) -> vec3<f32> {
     let wide = narrow * 0.5 + (fxaa_at(input.uv - direction * 0.5, pixel) + fxaa_at(input.uv + direction * 0.5, pixel)) * 0.25;
     let wide_luma = fxaa_luma(wide);
     let filtered = select(wide, narrow, wide_luma < low || wide_luma > high);
-    return vec4(mix(source.rgb, filtered, clamp(uniforms.params.x, 0.0, 1.0)), alpha);
+    let color = mix(source.rgb, filtered, clamp(uniforms.params.x, 0.0, 1.0));
+    return vec4(focus_grade(color, input.uv, levels), alpha);
 }

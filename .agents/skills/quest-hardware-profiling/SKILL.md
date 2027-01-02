@@ -1,6 +1,6 @@
 ---
 name: quest-hardware-profiling
-description: Measure renderer changes directly on physical Quest hardware using the native GPU probe, with reproducible A/B runs and app restoration. Use for Quest performance evidence; distinguish frozen GPU time from live OpenXR FPS and gameplay CPU timing.
+description: Compare renderer changes on Quest with live WebXR telemetry, matched stereo views, native GPU probes and app restoration. Use for Quest performance evidence; distinguish frozen GPU time from live OpenXR FPS and gameplay CPU timing.
 ---
 
 # Quest hardware profiling
@@ -103,3 +103,12 @@ executable, and restore the app. If process ownership/exit cannot be verified,
 report that cleanup and restoration remain unresolved. Do not overwrite
 scores, reinstall an APK, stop capture or change power/thermal policies to make a
 benchmark pass. If restoration fails, report the actual current device state.
+
+## Stationary WebXR comparisons
+
+- Start one owned test tab, change builds in place, and stop the previous XR session before reentry. Use a scoped, time-limited awake helper if needed. Keep the system boundary active. Discard interrupted, hidden or untracked sessions. Restore proximity, the previous app and owned ADB mappings.
+- Record the actual served WASM hash, scene, seed, device, head position, controller poses, thermal state, capture load and runtime settings. Use a fixed view and unchanged effects. Alternate the order when practical. A stationary sample does not predict combat FPS.
+- Compare each backend against its own baseline. Log the actual presentation mode, per-eye dimensions and refresh after startup. Browser callbacks, panel Hz, GPU probe time and delivered VrApi FPS measure different things. Report application time and stale counts alongside FPS. Never drop a slow second or join runs across a pause.
+- Check applied physics jobs, deadline fallbacks and invalidations separately from worker messages. A ready worker alone does not demonstrate off-thread simulation.
+- Run the [stationary comparison](scripts/compare_webxr.py) with two file stems, e.g. `python3 scripts/compare_webxr.py before after` from this skill directory. Give each stem a per-session `.log` from PID-filtered `adb logcat -v threadtime -s VrApi` and a matching `.json` captured while presenting. It skips four warm-up rows, compares 20 contiguous seconds and flags orientation drift over one degree by default. Change these limits before collecting a new series. Verify source hashes, position, scene, frame continuity and thermal state separately.
+- The JSON holds `on` (presenting), `url`, `backend`, `mode` (actual presentation), `settings: {mode, hz}` (requested), `first` (firstframe detail), `stats` (performance event details including headForward), and `events` (interruptions, errors or presentation fallbacks). Include `hands` (two tracking flags), `dialog` and `physics: {enabled, completed, fallback, invalidated}` when available. Keep raw evidence local and strip access tokens.

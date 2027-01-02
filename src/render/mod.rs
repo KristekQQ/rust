@@ -1,4 +1,5 @@
 //! Shared wgpu renderer with platform-specific presentation adapters.
+pub mod blade_glow;
 mod platform;
 
 mod cut_feedback_gpu;

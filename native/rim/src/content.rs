@@ -1,26 +1,68 @@
-//! Native authoring of the original Aurelia scene. Simulation stays in rim_game.
+//! Native scene recipes. Simulation stays in rim_game.
 use glam::{Mat4, Vec3};
+#[cfg(not(feature = "thalassa"))]
 use serde::Deserialize;
 use std::sync::Arc;
 use webgpu_wasm::{
-    cutting::CutMesh,
     gltf_loader,
     gltf_model::ModelAsset,
-    render_appearance,
-    rim_game::{Config, EnemySpec, Game},
-    rim_movement::Shape,
+    rim_game::Game,
     scene::{RenderOptions, SceneManager},
     xr_player::XrPlayer,
 };
+
+#[cfg(not(feature = "thalassa"))]
+use webgpu_wasm::{
+    cutting::CutMesh,
+    render_appearance,
+    rim_game::{Config, EnemySpec},
+    rim_movement::Shape,
+};
+
+#[cfg(feature = "thalassa")]
+mod thalassa;
+#[cfg(feature = "thalassa-mukade")]
+pub use thalassa::ArenaProgress;
+#[cfg(feature = "thalassa-belfry")]
+pub(crate) use thalassa::BladeGlow;
+#[cfg(feature = "thalassa")]
+pub use thalassa::{appearance, background, load};
+#[cfg(feature = "thalassa-belfry")]
+use webgpu_wasm::rim_game::duel::SkillButton;
 
 const HIDDEN: Vec3 = Vec3::new(0., -10000., 0.);
 
 pub struct RimContent {
     pub game: Game,
     pub player: XrPlayer,
+    #[cfg(not(feature = "thalassa"))]
     restart_config: Config,
+    #[cfg(feature = "thalassa")]
+    restart_config: serde_json::Value,
+    #[cfg(feature = "thalassa")]
+    pub swords: [u32; 2],
+    #[cfg(feature = "thalassa")]
+    seal: thalassa::LandingSeal,
+    #[cfg(all(
+        feature = "thalassa-belfry",
+        not(feature = "thalassa-mukade"),
+        not(feature = "thalassa-porcelain-city"),
+        any(feature = "thalassa-porcelain", not(feature = "thalassa-amber"))
+    ))]
+    alternate_spawn: [f32; 3],
+    #[cfg(feature = "thalassa-mukade")]
+    arenas: thalassa::ArenaMaps,
+    #[cfg(feature = "thalassa")]
+    route_hold: Option<f32>,
+    #[cfg(feature = "thalassa-belfry")]
+    restart_hold: Option<f32>,
+    #[cfg(feature = "thalassa-belfry")]
+    boost_armed: bool,
+    #[cfg(feature = "thalassa-belfry")]
+    pointers: thalassa::Pointers,
 }
 
+#[cfg(not(feature = "thalassa"))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Layout {
@@ -28,6 +70,7 @@ struct Layout {
     decorations_file: String,
     models: Vec<ModelSpec>,
 }
+#[cfg(not(feature = "thalassa"))]
 #[derive(Deserialize)]
 struct ModelSpec {
     slug: String,
@@ -36,20 +79,24 @@ struct ModelSpec {
     holder: Placement,
     root: Root,
 }
+#[cfg(not(feature = "thalassa"))]
 #[derive(Deserialize)]
 struct Placement {
     position: [f32; 3],
 }
+#[cfg(not(feature = "thalassa"))]
 #[derive(Deserialize)]
 struct Root {
     position: [f32; 3],
     scale: [f32; 3],
 }
+#[cfg(not(feature = "thalassa"))]
 #[derive(Deserialize)]
 struct Collisions {
     shapes: Vec<Shape>,
     obstacles: Vec<Obstacle>,
 }
+#[cfg(not(feature = "thalassa"))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Obstacle {
@@ -62,6 +109,7 @@ struct Obstacle {
 /// `read` resolves paths relative to assets/models/rim. Loads full glTF hierarchy,
 /// PBR materials, skins and animations, sharing immutable assets across instances.
 /// Like examples/rim/scene.js this replaces the caller's previous scene.
+#[cfg(not(feature = "thalassa"))]
 pub fn load(
     scene: &mut SceneManager,
     read: &dyn Fn(&str) -> Result<Vec<u8>, String>,
@@ -173,6 +221,8 @@ pub fn load(
     let marker = sphere(scene, 1.);
     scene.set_object_scale(marker, Vec3::new(0.3, 0.025, 0.3));
     let restart_config = Config {
+        practice: false,
+        duel: None,
         enemies,
         swords,
         bolts,
@@ -213,15 +263,172 @@ impl RimContent {
         scene: &mut SceneManager,
         physical_head: Option<Mat4>,
     ) -> Result<bool, String> {
+        #[cfg(feature = "thalassa-belfry")]
+        if self.game.court_hp() == Some(0) && self.game.blade_skills().restart_left == 0. {
+            let Some(pose) = physical_head.filter(|m| m.is_finite()) else {
+                return Ok(false);
+            };
+            let f = -pose.z_axis.truncate();
+            self.cancel_route_hold();
+            self.restart_at_spawn(scene, Some(pose), f.x.atan2(-f.z))?;
+            log::info!(
+                "Belfry victory reset after 3s at {:?}",
+                self.game.player.position
+            );
+            return Ok(true);
+        }
         if !self.game.is_dead() {
             return Ok(false);
         }
-        let yaw = self.game.player.yaw;
+        #[cfg(feature = "thalassa-belfry")]
+        self.cancel_route_hold();
+        self.restart_at_spawn(scene, physical_head, self.game.player.yaw)?;
+        Ok(true)
+    }
+
+    #[cfg(feature = "thalassa")]
+    pub(crate) fn cancel_route_hold(&mut self) {
+        self.route_hold = None;
+        #[cfg(feature = "thalassa-belfry")]
+        {
+            self.restart_hold = None;
+            self.boost_armed = false;
+        }
+    }
+
+    /// B requires a tracked release before each boost, including after focus loss.
+    #[cfg(feature = "thalassa-belfry")]
+    pub fn belfry_power_input(&mut self, down: Option<bool>) -> bool {
+        let pressed = down == Some(true) && self.boost_armed;
+        self.boost_armed = down == Some(false);
+        pressed && self.game.activate_blade_skill(SkillButton::B)
+    }
+
+    /// A tap activates slot A. A two-second hold only restarts the arena.
+    #[cfg(feature = "thalassa-belfry")]
+    pub fn belfry_primary_input(
+        &mut self,
+        scene: &mut SceneManager,
+        pressed: Option<bool>,
+        head: Option<Mat4>,
+        dt: f32,
+    ) -> Result<bool, String> {
+        let Some((down, pose)) = pressed
+            .zip(head)
+            .filter(|(_, pose)| pose.is_finite() && dt.is_finite() && dt > 0. && dt <= 0.1)
+        else {
+            self.restart_hold = None;
+            return Ok(false);
+        };
+        if !down {
+            let held = self.restart_hold.replace(0.).unwrap_or(0.);
+            return Ok(held > 0. && held < 2. && self.game.activate_blade_skill(SkillButton::A));
+        }
+        let Some(held) = self.restart_hold.as_mut() else {
+            return Ok(false);
+        };
+        *held += dt;
+        if *held >= 2. - 1e-5 {
+            self.cancel_route_hold();
+            let f = -pose.z_axis.truncate();
+            self.restart_at_spawn(scene, Some(pose), f.x.atan2(-f.z))?;
+            log::info!("Koruna vetru: A restart at {:?}", self.game.player.position);
+        }
+        Ok(false)
+    }
+
+    /// Require a release after focus loss and after switching. Reuse the same
+    /// scene roots and keep the selected arena or terrace on subsequent falls.
+    #[cfg(feature = "thalassa")]
+    pub fn belfry_route_input(
+        &mut self,
+        scene: &mut SceneManager,
+        pressed: Option<bool>,
+        head: Option<Mat4>,
+        dt: f32,
+    ) -> Result<bool, String> {
+        let Some((down, pose)) = pressed
+            .zip(head)
+            .filter(|(_, m)| m.is_finite() && dt.is_finite() && dt > 0. && dt <= 0.1)
+        else {
+            self.route_hold = None;
+            return Ok(false);
+        };
+        if !down {
+            let held = self.route_hold.replace(0.).unwrap_or(0.);
+            if held > 0. && held < 0.5 && self.game.xr_return_to_safety() {
+                self.game.reset_xr_grapples(scene);
+                self.player.reset_tracking(scene);
+                self.sync_thalassa(scene);
+                log::info!("Thalassa: X returned to safe ground");
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+        let Some(held) = self.route_hold.as_mut() else {
+            return Ok(false);
+        };
+        *held += dt;
+        if *held < 0.75 {
+            return Ok(false);
+        }
+        self.cancel_route_hold();
+        #[cfg(any(
+            not(feature = "thalassa-belfry"),
+            all(feature = "thalassa-porcelain-city", not(feature = "thalassa-mukade")),
+            all(feature = "thalassa-amber", not(feature = "thalassa-porcelain"))
+        ))]
+        {
+            let _ = pose;
+            Ok(false)
+        }
+        #[cfg(feature = "thalassa-mukade")]
+        {
+            let _ = pose;
+            self.request_arena_switch()?;
+            Ok(false)
+        }
+        #[cfg(all(
+            feature = "thalassa-belfry",
+            not(feature = "thalassa-mukade"),
+            not(feature = "thalassa-porcelain-city"),
+            any(feature = "thalassa-porcelain", not(feature = "thalassa-amber"))
+        ))]
+        {
+            let f = -pose.z_axis.truncate();
+            let yaw = f.x.atan2(-f.z);
+            let start = &mut self.restart_config["duel"]["trainingSpawn"];
+            let previous = serde_json::from_value(start.clone()).map_err(|e| e.to_string())?;
+            *start = serde_json::json!(self.alternate_spawn);
+            self.alternate_spawn = previous;
+            self.restart_at_spawn(scene, Some(pose), yaw)?;
+            log::info!(
+                "Koruna vetru: switched spawn {:?}",
+                self.game.player.position
+            );
+            Ok(true)
+        }
+    }
+
+    fn restart_at_spawn(
+        &mut self,
+        scene: &mut SceneManager,
+        physical_head: Option<Mat4>,
+        yaw: f32,
+    ) -> Result<(), String> {
+        #[cfg(not(feature = "thalassa"))]
+        let config = copy_config(&self.restart_config);
+        #[cfg(feature = "thalassa")]
+        let config = thalassa::game_config(&self.restart_config)?;
+        #[cfg(feature = "thalassa-belfry")]
+        let previous_skills = self.game.blade_skills();
         self.game.teardown(scene);
         self.player.reset_tracking(scene);
-        let mut game = Game::new(copy_config(&self.restart_config), scene)?;
+        let mut game = Game::new(config, scene)?;
         game.player.yaw = yaw;
         game.set_xr(true);
+        #[cfg(feature = "thalassa-belfry")]
+        game.restore_permanent_skills(previous_skills);
         if let Some(head) = physical_head {
             let position = head.w_axis.truncate();
             let shift = game
@@ -237,13 +444,18 @@ impl RimContent {
             scene,
         )?;
         self.game = game;
-        Ok(true)
+        #[cfg(feature = "thalassa")]
+        self.sync_thalassa(scene);
+        Ok(())
     }
 }
 // Config intentionally remains engine-owned; only the native scene recipe keeps
 // a restart template. No asset parsing or GPU recreation occurs on death.
+#[cfg(not(feature = "thalassa"))]
 fn copy_config(c: &Config) -> Config {
     Config {
+        practice: false,
+        duel: None,
         enemies: c
             .enemies
             .iter()
@@ -301,6 +513,7 @@ fn import(
         .map(Arc::new)
         .map_err(|e| format!("{file}: {e}"))
 }
+#[cfg(not(feature = "thalassa"))]
 fn enemy_options() -> RenderOptions {
     RenderOptions {
         casts_shadow: false,
@@ -316,6 +529,7 @@ fn unlit() -> RenderOptions {
         ..Default::default()
     }
 }
+#[cfg(not(feature = "thalassa"))]
 fn cube(scene: &mut SceneManager, emission: f32) -> u32 {
     let id = scene.add_cube(HIDDEN);
     scene.set_emission(id, emission);
@@ -328,30 +542,35 @@ fn sphere(scene: &mut SceneManager, emission: f32) -> u32 {
     scene.set_render_options(id, unlit());
     id
 }
-fn bar(scene: &mut SceneManager, color: Vec3) -> Result<u32, String> {
-    let positions = [
-        [-0.5, -0.5, -0.5],
-        [0.5, -0.5, -0.5],
-        [0.5, 0.5, -0.5],
-        [-0.5, 0.5, -0.5],
-        [-0.5, -0.5, 0.5],
-        [0.5, -0.5, 0.5],
-        [0.5, 0.5, 0.5],
-        [-0.5, 0.5, 0.5],
-    ]
-    .into_iter()
-    .map(Vec3::from_array)
-    .collect();
-    let indices = [
-        0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 3, 7, 6, 3, 6, 2, 0, 4, 7, 0, 7, 3,
-        1, 2, 6, 1, 6, 5,
-    ];
-    let id = scene.add_triangle_mesh(CutMesh::new(positions, &indices, color)?)?;
+const BAR_POSITIONS: [[f32; 3]; 8] = [
+    [-0.5, -0.5, -0.5],
+    [0.5, -0.5, -0.5],
+    [0.5, 0.5, -0.5],
+    [-0.5, 0.5, -0.5],
+    [-0.5, -0.5, 0.5],
+    [0.5, -0.5, 0.5],
+    [0.5, 0.5, 0.5],
+    [-0.5, 0.5, 0.5],
+];
+const BAR_INDICES: [u32; 36] = [
+    0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 3, 7, 6, 3, 6, 2, 0, 4, 7, 0, 7, 3, 1, 2,
+    6, 1, 6, 5,
+];
+
+fn configure_bar(scene: &mut SceneManager, id: u32) {
     scene.set_object_position(id, HIDDEN);
     scene.set_emission(id, 1.);
     scene.set_render_options(id, unlit());
+}
+
+#[cfg(not(feature = "thalassa"))]
+fn bar(scene: &mut SceneManager, color: Vec3) -> Result<u32, String> {
+    let positions = BAR_POSITIONS.into_iter().map(Vec3::from_array).collect();
+    let id = scene.add_triangle_mesh(CutMesh::new(positions, &BAR_INDICES, color)?)?;
+    configure_bar(scene, id);
     Ok(id)
 }
+#[cfg(not(feature = "thalassa"))]
 fn blob_shadows(scene: &mut SceneManager, count: usize) -> Result<Vec<u32>, String> {
     // Original shared closed 32-segment thin disk, including its lower alpha face.
     let segments = 32u32;
@@ -388,6 +607,7 @@ fn blob_shadows(scene: &mut SceneManager, count: usize) -> Result<Vec<u32>, Stri
     scene.remove_mesh_variants(handle);
     result
 }
+#[cfg(not(feature = "thalassa"))]
 fn linear(rgb: [f32; 3]) -> Vec3 {
     Vec3::from_array(rgb.map(|c| {
         let v = c / 255.;
@@ -399,12 +619,14 @@ fn linear(rgb: [f32; 3]) -> Vec3 {
     }))
 }
 
+#[cfg(not(feature = "thalassa"))]
 pub fn background() -> [f32; 3] {
     linear([184., 208., 202.]).to_array()
 }
 
 /// Original examples/rim/appearance.js settings. Host also enables shadows/FXAA,
 /// disables grid/light helpers and disables bloom to match the browser example.
+#[cfg(not(feature = "thalassa"))]
 pub fn appearance() -> render_appearance::Config {
     render_appearance::Config {
         sky: (linear([229., 244., 255.]) * 2.5).to_array(),

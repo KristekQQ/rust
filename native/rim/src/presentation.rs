@@ -15,6 +15,20 @@ pub fn render_scene(
     slot: u32,
     bg: [f32; 3],
 ) -> Result<(), String> {
+    render_scene_with_bundle(renderer, post, device, queue, view, target, slot, bg, None)
+}
+
+pub fn render_scene_with_bundle(
+    renderer: &mut SceneRenderer,
+    post: &mut PostProcessor,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    view: RenderView,
+    target: &RenderTarget<'_>,
+    slot: u32,
+    bg: [f32; 3],
+    extra: Option<&wgpu::RenderBundle>,
+) -> Result<(), String> {
     let target = RenderTarget {
         color_load: wgpu::LoadOp::Clear(wgpu::Color {
             r: bg[0] as f64,
@@ -27,7 +41,10 @@ pub fn render_scene(
     if !post.needs_render(view, target.width, target.height) {
         // With effects disabled there are no intermediate postprocess targets.
         // The shared renderer composes geometry and spatial overlays directly.
-        queue.submit([renderer.render_view_slot(view, &target, slot)?]);
+        queue.submit([match extra {
+            Some(bundle) => renderer.render_view_with_volume(view, &target, slot, bundle)?,
+            None => renderer.render_view_slot(view, &target, slot)?,
+        }]);
         return Ok(());
     }
     let mut commands = Vec::with_capacity(3);
@@ -67,7 +84,7 @@ pub fn render_scene(
             material_mask: false,
             ..target
         };
-        commands.push(renderer.draw_postprocess_overlays(&overlays, &draw)?);
+        commands.push(renderer.draw_postprocess_overlays_with_bundle(&overlays, &draw, extra)?);
     }
     // Submit before preparing the next eye: shared uniforms are queue-owned.
     queue.submit(commands);

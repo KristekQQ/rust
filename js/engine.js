@@ -228,15 +228,88 @@ export class Scene {
     constructor(wasm) { this.#wasm = wasm; Object.freeze(this); }
     /** @param {number} key @returns {import('./engine.d.ts').SpriteState|null} */
     spriteState(key) { return JSON.parse(this.#wasm.sprite_state(key)); }
+    /** @param {import('./engine.d.ts').ModelObject} actor @param {import('./engine.d.ts').ModelObject|null} effect @param {import('./engine.d.ts').AttackDefinition} definition */
+    bindAttack(actor,effect,definition){
+        /** @param {import('./engine.d.ts').ModelObject|null} fx @param {import('./engine.d.ts').AttackDefinition} move */
+        const encode=(fx,move)=>{
+            const {weaponModel,...profile}=move;
+            if(handleBindings.get(actor)!==this.#wasm || (fx && handleBindings.get(fx)!==this.#wasm) ||
+                (weaponModel!==undefined && (!(weaponModel instanceof ModelObject) || handleBindings.get(weaponModel)!==this.#wasm)))throw Error('Attack models must belong to this scene.');
+            return JSON.stringify({...profile,weaponModel:weaponModel?.id});
+        };
+        const player=this.#wasm.bind_attack(actor.id,effect?.id,encode(effect,definition));
+        /** @param {import('./engine.d.ts').ModelObject|null} fx @param {import('./engine.d.ts').AttackDefinition} move */
+        const rebind=(fx,move)=>player.rebind(actor.id,fx?.id,encode(fx,move));
+        return Object.freeze({rebind,sample:player.sample.bind(player),hitPoints:player.hit_points.bind(player),barrier:player.barrier.bind(player),dispose:()=>player.free()});
+    }
+    /** @param {import('./engine.d.ts').DuelDefinition|import('./engine.d.ts').ColonyDefinition} definition */
+    bindAttackDuel(definition){
+        /** @param {import('./engine.d.ts').ModelObject} model */
+        const id=model=>{
+            if(handleBindings.get(model)!==this.#wasm)throw Error('Duel models must belong to this scene.');
+            return model.id;
+        };
+        if('queen' in definition){
+            const {queen,pool,pulse,guards,nurses,links,hunters,...settings}=definition;
+            return this.#duelHandle(this.#wasm.bind_colony_duel(JSON.stringify({...settings,
+                queen:id(queen),pool:id(pool),pulse:id(pulse),guards:guards.map(id),nurses:nurses.map(id),links:links.map(id),
+                hunters:hunters.map(h=>({hero:id(h.hero),blades:h.blades.map(id),ropes:h.ropes.map(id),feedback:id(h.feedback)}))})));
+        }
+        const {boss,hero,blades,ropes,pulse,seal,feedback,moves,weaponModel,partner,partners,scenery,...config}=definition;
+        if(partner&&partners)throw Error('Use either partner or partners.');
+        const squad=partners??(partner?[partner]:[]);
+        if(weaponModel!==undefined && !(weaponModel instanceof ModelObject))throw Error('Duel weapons must be model handles.');
+        const duel=this.#wasm.bind_attack_duel(JSON.stringify({...config,boss:id(boss),hero:id(hero),
+            scenery:scenery&&{...scenery,blocks:scenery.blocks?.map(({model,pool,...block})=>({...block,id:id(model),pool:pool.map(id)}))},
+            partners:squad.map(h=>({hero:id(h.hero),blades:h.blades.map(id),ropes:h.ropes.map(id),feedback:id(h.feedback)})),
+            weaponModel:weaponModel===undefined?undefined:id(weaponModel),
+            blades:blades.map(id),ropes:ropes.map(id),pulse:id(pulse),seal:id(seal),feedback:id(feedback),
+            moves:moves.map(({effect,...move})=>({...move,effect:effect?id(effect):null}))}));
+        return this.#duelHandle(duel);
+    }
+    /** @param {import('../pkg/webgpu_wasm.js').AttackDuel} duel */
+    #duelHandle(duel){
+        return Object.freeze({step:(/** @type {number} */ seconds)=>JSON.parse(duel.step(seconds)),
+            playFrame:(/** @type {number} */ seconds,rate=1)=>JSON.parse(duel.play_frame(seconds,rate)),
+            setHitEffects:(/** @type {boolean} */ hunter,/** @type {boolean} */ boss)=>duel.set_hit_effects(hunter,boss),
+            debugShapes:(/** @type {number} */ mask,/** @type {number} */ width,/** @type {number} */ height,x=-1,y=-1)=>JSON.parse(duel.debug_shapes(mask,width,height,x,y)),
+            dispose:()=>duel.free()});
+    }
     /** @param {import('./engine.d.ts').RimOptions|null} options */
     configureRim(options){
         if(options===null){this.#wasm.configure_rim('null');return;}
-        const {enemies,swords,bolts,beams,charges,healthBars=[],healthDrops=[],stagePanel=null,blobShadows=null,hud,marker,shapes,obstacles}=options;
+        const {practice=false,duel,enemies,swords,bolts,beams,charges,healthBars=[],healthDrops=[],stagePanel=null,blobShadows=null,hud,marker,shapes,obstacles}=options;
+        const boss=duel?.tracked,brood=duel?.colony,display=duel?.xrHud;
+        if(boss&&brood)throw Error('Choose a single tracked opponent.');
+        /** @param {import('./engine.d.ts').SceneObject} item */
+        const owned=item=>{
+            if(handleBindings.get(item)!==this.#wasm)throw Error('Tracked objects must belong to this scene.');
+            return item.id;
+        };
         const shadows=blobShadows??[];
         const drops=healthDrops??[];
-        const handles=[...enemies.map(e=>e.model),...swords,...bolts,...beams,...charges,...healthBars.flat(),...drops.flat(),...(stagePanel?[stagePanel]:[]),...shadows,...hud,marker];
+        const extra=duel?[duel.warden,duel.shield,duel.pistol,...duel.ropes,duel.pulse]:[];
+        if(duel?.cityBlocks)for(const [model] of duel.cityBlocks)extra.push(model);
+        const patrol=duel?.patrol;
+        if(patrol)extra.push(patrol.far,patrol.seated,...patrol.guards.flatMap(g=>[g.model,g.far]));
+        const handles=[...extra,...enemies.map(e=>e.model),...swords,...bolts,...beams,...charges,...healthBars.flat(),...drops.flat(),...(stagePanel?[stagePanel]:[]),...shadows,...hud,marker];
         if(handles.some(o=>handleBindings.get(o)!==this.#wasm))throw new Error('Objekty Říma musí patřit této scéně.');
-        this.#wasm.configure_rim(JSON.stringify({enemies:enemies.map(({model,...spec})=>({...spec,id:model.id})),swords:swords.map(o=>o.id),bolts:bolts.map(o=>o.id),beams:beams.map(o=>o.id),charges:charges.map(o=>o.id),healthBars:healthBars.map(pair=>pair.map(o=>o.id)),healthDrops:drops.map(triple=>triple.map(o=>o.id)),stagePanel:stagePanel?.id??null,blobShadows:shadows.map(o=>o.id),hud:hud.map(o=>o.id),marker:marker.id,shapes,obstacles}));
+        this.#wasm.configure_rim(JSON.stringify({practice,duel:duel?{
+            warden:duel.warden.id,shield:duel.shield.id,pistol:duel.pistol.id,ropes:duel.ropes.map(o=>o.id),pulse:duel.pulse.id,origin:duel.origin,
+            scale:duel.scale,checkpoints:duel.checkpoints,trainingSpawn:duel.trainingSpawn,swingTargets:duel.swingTargets,court:duel.court,streetGrid:duel.streetGrid,
+            loadouts:duel.loadouts,
+            porcelain:boss&&{hp:boss.hp,radius:boss.radius,weapon:boss.weapon,seal:owned(boss.seal),
+                weaponModel:boss.weaponModel&&owned(boss.weaponModel),
+                moves:boss.moves.map(({effect,...move})=>({...move,effect:effect&&owned(effect)})),
+                blocks:boss.blocks?.map(({model,pool,...block})=>({...block,id:owned(model),pool:pool.map(owned)}))},
+            amber:brood&&{hp:brood.hp,nurseHeal:brood.nurseHeal,pool:owned(brood.pool),
+                guards:brood.guards.map(owned),nurses:brood.nurses.map(owned),links:brood.links.map(owned)},
+            xrHud:display&&{bars:display.bars.map(pair=>pair.map(owned)),skills:display.skills.map(owned),
+                pointers:display.pointers.map(hand=>hand.map(owned))},
+            cityBlocks:duel.cityBlocks?.map(([model,position])=>[model.id,position]),
+            patrol:patrol?{throne:patrol.throne,seated:patrol.seated.id,far:patrol.far.id,
+                guards:patrol.guards.map(({model,far,...spec})=>({...spec,id:model.id,far:far.id}))}:undefined
+        }:undefined,enemies:enemies.map(({model,...spec})=>({...spec,id:model.id})),swords:swords.map(o=>o.id),bolts:bolts.map(o=>o.id),beams:beams.map(o=>o.id),charges:charges.map(o=>o.id),healthBars:healthBars.map(pair=>pair.map(o=>o.id)),healthDrops:drops.map(triple=>triple.map(o=>o.id)),stagePanel:stagePanel?.id??null,blobShadows:shadows.map(o=>o.id),hud:hud.map(o=>o.id),marker:marker.id,shapes,obstacles}));
     }
     /** @param {import('./engine.d.ts').RimInput} input */
     rimInput(input){this.#wasm.rim_input(JSON.stringify(input));}
@@ -562,8 +635,22 @@ async function initializeEngine(canvas, backend, initialization) {
     canvas.height = window.innerHeight;
 
     const version = Date.now();
+    const bindingsUrl = new URL(`../pkg/webgpu_wasm.js?v=${version}`, import.meta.url);
+    const wasmUrl = new URL(`../pkg/webgpu_wasm_bg.wasm?v=${version}`, import.meta.url);
     const bindings = /** @type {Wasm} */ (await import(`../pkg/webgpu_wasm.js?v=${version}`));
-    await bindings.default({ module_or_path: new Request(new URL(`../pkg/webgpu_wasm_bg.wasm?v=${version}`, import.meta.url), {cache:"no-store"}) });
+    const request = new Request(wasmUrl, {cache:"no-store"});
+    let module;
+    if (typeof Worker === 'function' && typeof navigator !== 'undefined' &&
+        Reflect.get(navigator, 'xr') && Reflect.has(bindings, 'rim_physics_solve')) {
+        // Keep the compiled module so a later tracked XR session can instantiate it off-thread.
+        const response = await fetch(request);
+        if (!response.ok) throw new Error(`Failed to fetch WASM: ${response.status} ${response.statusText}`);
+        const wasmMime = response.headers.get('Content-Type')?.trim() === 'application/wasm';
+        module = typeof WebAssembly.compileStreaming === 'function' && wasmMime
+            ? await WebAssembly.compileStreaming(response)
+            : await WebAssembly.compile(await response.arrayBuffer());
+    }
+    await bindings.default({ module_or_path: module ?? request });
     await bindings.start();
     let disposed = false;
     // All commands, including raw exports and old handles, share a runtime lifetime.
@@ -577,7 +664,8 @@ async function initializeEngine(canvas, backend, initialization) {
     } });
     const debugSceneBounds = /** @type {(() => string) | undefined} */ (Reflect.get(wasm, 'debug_scene_bounds'));
     const scene = new Scene(wasm);
-    const xr = new WebXRHost(wasm, canvas, object => handleBindings.get(object) === wasm, id => new SceneObject(wasm, id));
+    const xr = new WebXRHost(wasm, canvas, object => handleBindings.get(object) === wasm,
+        id => new SceneObject(wasm, id), {module, bindingsUrl, wasmUrl});
 
     /** @type {import("./engine.d.ts").Engine} */
     const engine = Object.freeze({

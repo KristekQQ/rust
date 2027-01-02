@@ -4,8 +4,11 @@ use crate::measurement::{AppMetrics, FrameRecord, Recorder, Setup};
 use ash::vk::{self, Handle};
 use openxr as xr;
 mod room_markers;
+#[cfg(all(target_os = "android", feature = "thalassa-belfry"))]
+mod warden_audio;
 use std::error::Error;
 use webgpu_wasm::render::target::{RenderTarget, RenderView, Viewport};
+use webgpu_wasm::rim_game::XrGrappleInput;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const STEREO: xr::ViewConfigurationType = xr::ViewConfigurationType::PRIMARY_STEREO;
 
@@ -86,6 +89,21 @@ pub trait HostApp {
     }
     #[cfg(feature = "hand-tracking")]
     fn set_fingers(&mut self, _hands: [Option<FingerJoints>; 2]) {}
+    #[cfg(feature = "thalassa-belfry")]
+    fn warden_audio(&self) -> Option<(glam::Vec3, f32, u32)> {
+        None
+    }
+    fn boss_health(&self) -> Option<(u32, u32)> {
+        None
+    }
+    #[cfg(feature = "thalassa-belfry")]
+    fn blade_skills(&self) -> webgpu_wasm::rim_game::duel::BladeSkills {
+        Default::default()
+    }
+    #[cfg(feature = "thalassa-belfry")]
+    fn power_input(&mut self, _down: Option<bool>) -> bool {
+        false
+    }
     fn measurement_setup(&self) -> Option<Setup> {
         None
     }
@@ -125,6 +143,27 @@ pub trait HostApp {
     fn uses_calibration_controls(&self) -> bool {
         false
     }
+    fn uses_grapple_controls(&self) -> bool {
+        false
+    }
+    #[cfg(feature = "thalassa-belfry")]
+    fn primary_input(
+        &mut self,
+        down: Option<bool>,
+        _head: Option<glam::Mat4>,
+        _dt: f32,
+    ) -> std::result::Result<bool, String> {
+        Ok(down.unwrap_or(false))
+    }
+    #[cfg(feature = "thalassa")]
+    fn route_input(
+        &mut self,
+        _down: Option<bool>,
+        _head: Option<glam::Mat4>,
+        _dt: f32,
+    ) -> std::result::Result<(), String> {
+        Ok(())
+    }
     fn reference_space_changed(&mut self, _previous_from_current: Option<glam::Mat4>) {
         self.reset_tracking();
     }
@@ -134,6 +173,14 @@ pub trait HostApp {
         _calibration: CalibrationInput,
     ) -> std::result::Result<(), String> {
         self.tick_input(input)
+    }
+    fn tick_grapple_input(
+        &mut self,
+        input: FrameInput,
+        calibration: CalibrationInput,
+        _grapples: [XrGrappleInput; 2],
+    ) -> std::result::Result<(), String> {
+        self.tick_xr_input(input, calibration)
     }
     fn reference(&self) -> glam::Mat4;
     fn tick_input(&mut self, input: FrameInput) -> std::result::Result<(), String>;
@@ -178,6 +225,36 @@ impl MeasurementFrame {
     }
 }
 impl HostApp for App {
+    #[cfg(feature = "thalassa-belfry")]
+    fn warden_audio(&self) -> Option<(glam::Vec3, f32, u32)> {
+        self.content.game.warden_audio()
+    }
+    #[cfg(feature = "thalassa-belfry")]
+    fn boss_health(&self) -> Option<(u32, u32)> {
+        self.content.game.court_health()
+    }
+    #[cfg(feature = "thalassa-belfry")]
+    fn blade_skills(&self) -> webgpu_wasm::rim_game::duel::BladeSkills {
+        self.content.game.blade_skills()
+    }
+    #[cfg(feature = "thalassa-belfry")]
+    fn power_input(&mut self, down: Option<bool>) -> bool {
+        self.content.belfry_power_input(down)
+    }
+    #[cfg(feature = "thalassa")]
+    fn measurement_setup(&self) -> Option<Setup> {
+        self.tour.setup.clone()
+    }
+    #[cfg(feature = "thalassa")]
+    fn measurement_metrics(&self) -> AppMetrics {
+        AppMetrics {
+            draws: self.renderer.draw_calls as u64,
+            upload_bytes: self.renderer.upload_bytes as u64,
+            cue_index: self.tour.phase,
+            ..Default::default()
+        }
+    }
+
     fn set_xr(&mut self, active: bool) {
         self.content.game.set_xr(active);
     }
@@ -186,6 +263,54 @@ impl HostApp for App {
     }
     fn reset_tracking(&mut self) {
         self.content.player.reset_tracking(&mut self.renderer.scene);
+        #[cfg(feature = "thalassa")]
+        self.input_frame_skipped();
+    }
+    #[cfg(feature = "thalassa")]
+    fn input_frame_skipped(&mut self) {
+        self.content.cancel_route_hold();
+        self.hook_pulse = [0.; 2];
+        self.content
+            .game
+            .reset_xr_grapples(&mut self.renderer.scene);
+        #[cfg(feature = "thalassa-belfry")]
+        {
+            self.grip_down = [false; 2];
+            self.content.sync_thalassa(&mut self.renderer.scene);
+        }
+    }
+    #[cfg(feature = "thalassa")]
+    fn uses_grapple_controls(&self) -> bool {
+        true
+    }
+    #[cfg(feature = "thalassa-belfry")]
+    fn primary_input(
+        &mut self,
+        down: Option<bool>,
+        head: Option<glam::Mat4>,
+        dt: f32,
+    ) -> std::result::Result<bool, String> {
+        self.content
+            .belfry_primary_input(&mut self.renderer.scene, down, head, dt)
+    }
+    #[cfg(feature = "thalassa")]
+    fn route_input(
+        &mut self,
+        down: Option<bool>,
+        head: Option<glam::Mat4>,
+        dt: f32,
+    ) -> std::result::Result<(), String> {
+        if self
+            .content
+            .belfry_route_input(&mut self.renderer.scene, down, head, dt)?
+        {
+            self.hook_pulse = [0.; 2];
+        }
+        #[cfg(feature = "thalassa-mukade")]
+        if let Err(error) = self.progress_arena(head) {
+            log::error!("Mukade arena switch: {error}");
+        }
+        Ok(())
     }
     fn reset_frame_clock(&mut self) {
         App::reset_frame_clock(self);
@@ -194,9 +319,19 @@ impl HostApp for App {
         App::toggle_info(self)
     }
     fn reference(&self) -> glam::Mat4 {
-        self.content.game.xr_origin
+        let origin = self.content.game.xr_origin;
+        #[cfg(feature = "thalassa")]
+        let origin = origin * glam::Mat4::from_translation(glam::Vec3::Y * self.tour.lift);
+        origin
     }
     fn tick_input(&mut self, input: FrameInput) -> std::result::Result<(), String> {
+        #[cfg(feature = "thalassa")]
+        return self.tick_grapple_input(
+            input,
+            CalibrationInput::default(),
+            [XrGrappleInput::default(); 2],
+        );
+        #[cfg(not(feature = "thalassa"))]
         self.tick_xr(
             input.dt,
             input.head,
@@ -206,6 +341,113 @@ impl HostApp for App {
             input.triggers[1],
             input.primary,
         )
+    }
+    #[cfg(feature = "thalassa")]
+    fn tick_grapple_input(
+        &mut self,
+        mut input: FrameInput,
+        _calibration: CalibrationInput,
+        grapples: [XrGrappleInput; 2],
+    ) -> std::result::Result<(), String> {
+        let scripted = self.tour.scripted();
+        self.tour
+            .prepare(&mut input, &mut self.content.game, &mut self.renderer.scene)?;
+        let grapples = if scripted {
+            [XrGrappleInput::default(); 2]
+        } else {
+            grapples
+        };
+        let before = self.content.game.player.hooks;
+        let hits = self.content.game.player.xr_blade_hits;
+        #[cfg(feature = "thalassa-belfry")]
+        let pulls = self.content.game.player.xr_tugs;
+        #[cfg(feature = "thalassa-belfry")]
+        let (returning, jumps, dashes, dash) = {
+            let p = &self.content.game.player;
+            (p.returning, p.jump_count, p.dash_count, input.primary)
+        };
+        self.tick_xr_with_grapples(input, grapples)?;
+        let after = self.content.game.player.hooks;
+        #[cfg(feature = "thalassa-belfry")]
+        if before.map(|p| p.is_some()) != after.map(|p| p.is_some()) {
+            log::info!("Belfry catches {:?}", after.map(|p| p.is_some()));
+        }
+        // Give the strongest kick only on contact, once in the firing hand.
+        self.hook_pulse = std::array::from_fn(|i| {
+            if self.content.game.player.xr_blade_hits[i] == hits[i].wrapping_add(1) {
+                log::info!(
+                    "Thalassa blade hit hand={i} hp={:?}",
+                    self.boss_health().map(|(hp, _)| hp)
+                );
+                0.84
+            } else if before[i].is_none() && after[i].is_some() {
+                0.62
+            } else {
+                0.
+            }
+        });
+        #[cfg(feature = "thalassa-belfry")]
+        if !scripted {
+            let p = &self.content.game.player;
+            for (i, hand) in grapples.into_iter().enumerate() {
+                if p.xr_tugs[i] == pulls[i].wrapping_add(1) {
+                    self.hook_pulse[i] = self.hook_pulse[i].max(0.52);
+                    log::info!("Belfry chain tug hand={i}");
+                }
+                let held = hand.squeeze.is_some_and(|s| {
+                    if self.grip_down[i] {
+                        s > 0.4
+                    } else {
+                        s >= 0.55
+                    }
+                });
+                if held && !self.grip_down[i] {
+                    let result = if after[i].is_some() {
+                        "attached"
+                    } else if hand.grip.is_none() || hand.ray.is_none() {
+                        "tracking"
+                    } else if returning[i].is_some() {
+                        "returning"
+                    } else if p.xr_outbound[i].is_some() {
+                        "flying"
+                    } else {
+                        "no target or not armed"
+                    };
+                    log::info!("Belfry grip {i} {result}");
+                    if after[i].is_none() && self.hook_pulse[i] == 0. {
+                        self.hook_pulse[i] = 0.16;
+                    }
+                }
+                if before[i].is_some() && after[i].is_none() {
+                    log::info!(
+                        "Belfry grip {i} line cleared, tracked={}",
+                        hand.grip.is_some() && hand.ray.is_some() && hand.squeeze.is_some()
+                    );
+                }
+                if returning[i].is_some()
+                    && p.returning[i].is_none()
+                    && !held
+                    && hand.grip.is_some()
+                    && hand.ray.is_some()
+                    && hand.squeeze.is_some()
+                {
+                    self.hook_pulse[i] = self.hook_pulse[i].max(0.24);
+                }
+                self.grip_down[i] = held;
+            }
+            if dash || p.jump_count != jumps {
+                log::info!(
+                    "Belfry jump={} dash={}",
+                    p.jump_count != jumps,
+                    p.dash_count != dashes
+                );
+            }
+        }
+        Ok(())
+    }
+    #[cfg(feature = "thalassa")]
+    fn take_haptics(&mut self) -> [f32; 2] {
+        std::mem::take(&mut self.hook_pulse)
     }
     fn render(
         &mut self,
@@ -428,11 +670,16 @@ struct Controls {
     aim: xr::Action<xr::Posef>,
     stick: xr::Action<xr::Vector2f>,
     trigger: xr::Action<f32>,
-    #[cfg(feature = "hand-tracking")]
-    squeeze: xr::Action<f32>,
+    squeeze: Option<xr::Action<f32>>,
     haptic: xr::Action<xr::Haptic>,
     dash: xr::Action<bool>,
+    #[cfg(feature = "thalassa-belfry")]
+    charge: xr::Action<bool>,
+    #[cfg(feature = "thalassa-belfry")]
+    empower: xr::Action<bool>,
     info_toggle: xr::Action<bool>,
+    #[cfg(feature = "thalassa")]
+    route: xr::Action<bool>,
     calibration_button: Option<xr::Action<bool>>,
     paths: [xr::Path; 2],
     grips: [xr::Space; 2],
@@ -443,6 +690,7 @@ impl Controls {
         instance: &xr::Instance,
         session: &xr::Session<xr::Vulkan>,
         enable_calibration: bool,
+        enable_grapples: bool,
     ) -> Result<Self> {
         let paths = [
             instance.string_to_path("/user/hand/left")?,
@@ -453,17 +701,49 @@ impl Controls {
         let aim = set.create_action::<xr::Posef>("aim", "Aim pose", &paths)?;
         let stick = set.create_action::<xr::Vector2f>("move", "Movement", &paths)?;
         let trigger = set.create_action::<f32>("trigger", "Trigger", &paths)?;
-        #[cfg(feature = "hand-tracking")]
-        let squeeze = set.create_action::<f32>("squeeze", "Hold equipment", &paths)?;
+        // Both controller schemes use the same OpenXR squeeze action.
+        let squeeze = if enable_grapples || cfg!(feature = "hand-tracking") {
+            let label = if enable_grapples {
+                "Grapple"
+            } else {
+                "Hold equipment"
+            };
+            Some(set.create_action::<f32>("squeeze", label, &paths)?)
+        } else {
+            None
+        };
         let haptic = set.create_action::<xr::Haptic>("haptic", "Cut feedback", &paths)?;
         let dash = set.create_action::<bool>("dash", "Dash", &[])?;
         let info_toggle =
             set.create_action::<bool>("info_toggle", "Toggle performance panel", &[])?;
         let mut bindings = Vec::new();
+        #[cfg(feature = "thalassa")]
+        let route = set.create_action::<bool>(
+            "belfry_route",
+            "Tap X for safe ground, hold to switch terrace",
+            &[],
+        )?;
+        #[cfg(feature = "thalassa")]
         bindings.push(xr::Binding::new(
-            &dash,
+            &route,
+            instance.string_to_path("/user/hand/left/input/x/click")?,
+        ));
+        #[cfg(feature = "thalassa-belfry")]
+        let charge =
+            set.create_action::<bool>("blade_charge", "Charge blades or hold to restart", &[])?;
+        #[cfg(feature = "thalassa-belfry")]
+        let empower = set.create_action::<bool>("blade_power", "Empower blades", &[])?;
+        #[cfg(feature = "thalassa-belfry")]
+        bindings.push(xr::Binding::new(
+            &charge,
             instance.string_to_path("/user/hand/right/input/a/click")?,
         ));
+        let dash_path = if cfg!(feature = "thalassa-belfry") {
+            "/user/hand/right/input/thumbstick/click"
+        } else {
+            "/user/hand/right/input/a/click"
+        };
+        bindings.push(xr::Binding::new(&dash, instance.string_to_path(dash_path)?));
         bindings.push(xr::Binding::new(
             &info_toggle,
             instance.string_to_path("/user/hand/left/input/y/click")?,
@@ -478,6 +758,9 @@ impl Controls {
             None
         };
         bindings.push(xr::Binding::new(
+            #[cfg(feature = "thalassa-belfry")]
+            &empower,
+            #[cfg(not(feature = "thalassa-belfry"))]
             calibration_button.as_ref().unwrap_or(&info_toggle),
             instance.string_to_path("/user/hand/right/input/b/click")?,
         ));
@@ -486,11 +769,12 @@ impl Controls {
                 &haptic,
                 instance.string_to_path(&format!("/user/hand/{hand}/output/haptic"))?,
             ));
-            #[cfg(feature = "hand-tracking")]
-            bindings.push(xr::Binding::new(
-                &squeeze,
-                instance.string_to_path(&format!("/user/hand/{hand}/input/squeeze/value"))?,
-            ));
+            if let Some(squeeze) = &squeeze {
+                bindings.push(xr::Binding::new(
+                    squeeze,
+                    instance.string_to_path(&format!("/user/hand/{hand}/input/squeeze/value"))?,
+                ));
+            }
             for (action, suffix) in [
                 (0, "grip/pose"),
                 (1, "aim/pose"),
@@ -525,19 +809,21 @@ impl Controls {
             aim,
             stick,
             trigger,
-            #[cfg(feature = "hand-tracking")]
             squeeze,
             haptic,
             dash,
+            #[cfg(feature = "thalassa-belfry")]
+            charge,
+            #[cfg(feature = "thalassa-belfry")]
+            empower,
             info_toggle,
+            #[cfg(feature = "thalassa")]
+            route,
             calibration_button,
             paths,
             grips,
             rays,
         })
-    }
-    fn locate(space: &xr::Space, world: &xr::Space, time: xr::Time) -> Result<Option<glam::Mat4>> {
-        Ok(Self::locate_with_flags(space, world, time)?.0)
     }
     fn locate_with_flags(
         space: &xr::Space,
@@ -556,15 +842,28 @@ impl Controls {
 }
 
 pub fn run(
-    read: &dyn Fn(&str) -> std::result::Result<Vec<u8>, String>,
+    read: impl Fn(&str) -> std::result::Result<Vec<u8>, String> + Send + Sync + 'static,
     alive: &mut dyn FnMut() -> bool,
 ) -> Result<()> {
+    let source = std::sync::Arc::new(read);
     run_with(
-        "Kristek Rim Native",
-        read,
+        if cfg!(feature = "thalassa") {
+            "Thalassa"
+        } else {
+            "Kristek Rim Native"
+        },
+        source.as_ref(),
         alive,
         &mut |device, queue, format, read| {
-            Ok(Box::new(App::new(device, queue, format, read)?) as Box<dyn HostApp>)
+            let app = App::new(device, queue, format, read)?;
+            #[cfg(feature = "thalassa-mukade")]
+            let app = {
+                let mut app = app;
+                let source = source.clone();
+                app.content.set_arena_reader(move |name| source(name));
+                app
+            };
+            Ok(Box::new(app) as Box<dyn HostApp>)
         },
     )
 }
@@ -667,6 +966,8 @@ pub fn run_with(
             .max()
             .unwrap(),
     );
+    #[cfg(feature = "thalassa")]
+    log::info!("Thalassa OpenXR target per eye {}x{}", width, height);
     let formats = session.enumerate_swapchain_formats()?;
     let raw_format = [vk::Format::R8G8B8A8_SRGB, vk::Format::B8G8R8A8_SRGB]
         .into_iter()
@@ -750,7 +1051,13 @@ pub fn run_with(
         wgpu::TextureFormat::Depth32Float,
     );
     let mut app = create(device.clone(), queue.clone(), format, read)?;
-    let controls = Controls::new(&instance, &session, app.uses_calibration_controls())?;
+    let enable_grapples = app.uses_grapple_controls();
+    let controls = Controls::new(
+        &instance,
+        &session,
+        app.uses_calibration_controls(),
+        enable_grapples,
+    )?;
     #[cfg(feature = "hand-tracking")]
     let trackers = if app.wants_fingers()
         && extensions.ext_hand_tracking
@@ -853,10 +1160,14 @@ pub fn run_with(
     let mut events = xr::EventDataBuffer::new();
     let mut running = false;
     let mut focused = false;
+    #[cfg(all(target_os = "android", feature = "thalassa-belfry"))]
+    let warden_audio = warden_audio::WardenAudio::new();
     let mut last = None;
     // Tuple fields drop in declaration order: release the layer before its owner.
     let mut room_view: Option<(xr::PassthroughLayer, xr::Passthrough)> = None;
     let mut room_markers = None;
+    #[cfg(feature = "thalassa-belfry")]
+    let mut hp_trail = 0.0_f32;
     let mut room_view_failed = false;
     if app.uses_calibration_controls() {
         log::info!(
@@ -907,6 +1218,8 @@ pub fn run_with(
                         }
                     }
                     xr::SessionState::STOPPING => {
+                        #[cfg(all(target_os = "android", feature = "thalassa-belfry"))]
+                        warden_audio.pause();
                         room_view = None;
                         session.end()?;
                         running = false;
@@ -919,12 +1232,16 @@ pub fn run_with(
                     state => {
                         focused = state == xr::SessionState::FOCUSED;
                         if !focused {
+                            #[cfg(all(target_os = "android", feature = "thalassa-belfry"))]
+                            warden_audio.pause();
                             app.reset_tracking();
                         }
                     }
                 },
                 xr::Event::ReferenceSpaceChangePending(event) => {
-                    if (app.recenterable_floor() || controls.calibration_button.is_some())
+                    if (app.recenterable_floor()
+                        || controls.calibration_button.is_some()
+                        || enable_grapples)
                         && event.session() == session.as_raw()
                         && event.reference_space_type() == world_type
                     {
@@ -1008,6 +1325,8 @@ pub fn run_with(
             m.record.tracking_valid = valid;
         }
         if !frame.should_render || !valid {
+            #[cfg(all(target_os = "android", feature = "thalassa-belfry"))]
+            warden_audio.pause();
             app.input_frame_skipped();
             if let Some(m) = &mut measured {
                 m.mark(1);
@@ -1046,14 +1365,19 @@ pub fn run_with(
             continue;
         }
         let time = frame.predicted_display_time;
-        let h = Controls::locate(&head, &world, time)?;
+        let (h, head_flags) = Controls::locate_with_flags(&head, &world, time)?;
         let mut hands = [None; 2];
         let mut axes = [0.; 3];
         let mut rays = [None; 2];
         let mut aim = false;
         let mut left_trigger = false;
         let mut dash = false;
+        #[cfg(feature = "thalassa-belfry")]
+        let mut ability_pulse = 0.0_f32;
         let mut calibration = CalibrationInput::default();
+        let mut grapples = [XrGrappleInput::default(); 2];
+        #[cfg(feature = "hand-tracking")]
+        let mut squeeze_values = [0.; 2];
         let room_input = focused && app.wants_room_view();
         let tracked_flags =
             xr::SpaceLocationFlags::POSITION_TRACKED | xr::SpaceLocationFlags::ORIENTATION_TRACKED;
@@ -1062,6 +1386,15 @@ pub fn run_with(
         let mut grip_tracked = [false; 2];
         if focused {
             session.sync_actions(&[(&controls.set).into()])?;
+            #[cfg(feature = "thalassa")]
+            {
+                let route = controls.route.state(&session, xr::Path::NULL)?;
+                app.route_input(
+                    route.is_active.then_some(route.current_state),
+                    h.filter(|_| head_flags.contains(tracked_flags)),
+                    dt,
+                )?;
+            }
             let toggle = controls.info_toggle.state(&session, xr::Path::NULL)?;
             if toggle.is_active && toggle.changed_since_last_sync && toggle.current_state {
                 app.toggle_info()?;
@@ -1075,13 +1408,18 @@ pub fn run_with(
                 if controls.grip.is_active(&session, controls.paths[i])? {
                     let (matrix, flags) =
                         Controls::locate_with_flags(&controls.grips[i], &world, time)?;
-                    *hand = matrix;
                     #[cfg(feature = "hand-tracking")]
                     {
                         grip_tracked[i] = flags.contains(tracked_flags);
                     }
-                    if i == 1 && room_input && flags.contains(tracked_flags) {
-                        calibration.tracked_right_grip = matrix;
+                    *hand = matrix.filter(|_| {
+                        !cfg!(feature = "thalassa-belfry") || flags.contains(tracked_flags)
+                    });
+                    if flags.contains(tracked_flags) {
+                        grapples[i].grip = matrix;
+                        if i == 1 && room_input {
+                            calibration.tracked_right_grip = matrix;
+                        }
                     }
                 }
             }
@@ -1090,9 +1428,12 @@ pub fn run_with(
                     let (matrix, flags) =
                         Controls::locate_with_flags(&controls.rays[i], &world, time)?;
                     *ray = matrix;
-                    if i == 1 && room_input && flags.contains(tracked_flags) {
-                        tracked_right_aim = matrix;
-                        calibration.floor_target = matrix.and_then(room_markers::floor_target);
+                    if flags.contains(tracked_flags) {
+                        grapples[i].ray = matrix;
+                        if i == 1 && room_input {
+                            tracked_right_aim = matrix;
+                            calibration.floor_target = matrix.and_then(room_markers::floor_target);
+                        }
                     }
                 }
             }
@@ -1109,9 +1450,43 @@ pub fn run_with(
             calibration.right_trigger_active = r.is_active;
             let l = controls.trigger.state(&session, controls.paths[0])?;
             left_trigger = l.is_active && l.current_state > 0.5;
-            let a = controls.dash.state(&session, xr::Path::NULL)?;
-            dash = a.is_active && a.current_state;
+            let burst = controls.dash.state(&session, xr::Path::NULL)?;
+            dash = burst.is_active && burst.current_state;
+            #[cfg(feature = "thalassa-belfry")]
+            {
+                let a = controls.charge.state(&session, xr::Path::NULL)?;
+                let b = controls.empower.state(&session, xr::Path::NULL)?;
+                let tracked = h.filter(|_| head_flags.contains(tracked_flags));
+                if app.primary_input(a.is_active.then_some(a.current_state), tracked, dt)? {
+                    ability_pulse = 0.34;
+                    log::info!("Belfry A skill activated");
+                }
+                if app.power_input(tracked.and(b.is_active.then_some(b.current_state))) {
+                    ability_pulse = 0.55;
+                    log::info!("Belfry B skill activated");
+                }
+            }
             aim = r.is_active && r.current_state > 0.5;
+            #[cfg(feature = "thalassa-belfry")]
+            {
+                rays[1] = grapples[1]
+                    .ray
+                    .filter(|_| r.is_active && head_flags.contains(tracked_flags));
+            }
+            if let Some(squeeze) = &controls.squeeze {
+                for (i, grapple) in grapples.iter_mut().enumerate() {
+                    let state = squeeze.state(&session, controls.paths[i])?;
+                    if state.is_active {
+                        if enable_grapples && head_flags.contains(tracked_flags) {
+                            grapple.squeeze = Some(state.current_state);
+                        }
+                        #[cfg(feature = "hand-tracking")]
+                        {
+                            squeeze_values[i] = state.current_state;
+                        }
+                    }
+                }
+            }
         }
         if let Some(m) = &mut measured {
             m.mark(1);
@@ -1133,25 +1508,21 @@ pub fn run_with(
         }
         #[cfg(feature = "hand-tracking")]
         {
-            let mut values = [0.; 2];
-            if focused {
-                for (i, value) in values.iter_mut().enumerate() {
-                    let state = controls.squeeze.state(&session, controls.paths[i])?;
-                    if state.is_active {
-                        *value = state.current_state;
-                        if *value > 0.3 && !grip_tracked[i] {
-                            hands[i] = None;
-                        }
-                    }
+            for (i, value) in squeeze_values.iter().enumerate() {
+                if *value > 0.3 && !grip_tracked[i] {
+                    hands[i] = None;
                 }
             }
-            app.set_squeeze(values);
+            app.set_squeeze(squeeze_values);
         }
         let update_scope = profiler::cpu_scope("xr.update");
-        app.tick_xr_input(
+        app.tick_grapple_input(
             FrameInput {
                 dt: if focused { dt } else { 0. },
-                head: h,
+                // Victory and manual restart must use the same tracked anchor.
+                head: h.filter(|_| {
+                    !cfg!(feature = "thalassa-belfry") || head_flags.contains(tracked_flags)
+                }),
                 hands,
                 rays,
                 axes,
@@ -1159,12 +1530,25 @@ pub fn run_with(
                 primary: dash,
             },
             calibration,
+            grapples,
         )?;
         drop(update_scope);
+        #[cfg(all(target_os = "android", feature = "thalassa-belfry"))]
+        {
+            let tracked_head = h.filter(|_| focused && head_flags.contains(tracked_flags));
+            if let Some((head, boss)) = tracked_head.zip(app.warden_audio()) {
+                warden_audio.update(app.reference() * head, boss);
+            } else {
+                warden_audio.pause();
+            }
+        }
         if let Some(m) = &mut measured {
             m.mark(2);
         }
-        for (i, amplitude) in app.take_haptics().into_iter().enumerate() {
+        let feedback = app.take_haptics();
+        #[cfg(feature = "thalassa-belfry")]
+        let feedback = [feedback[0], feedback[1].max(ability_pulse)];
+        for (i, amplitude) in feedback.into_iter().enumerate() {
             if focused && amplitude.is_finite() && amplitude > 0. {
                 let vibration = xr::HapticVibration::new()
                     .amplitude(amplitude.clamp(0., 1.))
@@ -1272,7 +1656,15 @@ pub fn run_with(
             for (eye, v) in views.iter().enumerate() {
                 let world_pose = app.reference() * pose(v.pose);
                 let view = RenderView {
-                    view_projection: projection(v.fov, 0.08, 350.) * world_pose.inverse(),
+                    view_projection: projection(
+                        v.fov,
+                        0.08,
+                        if cfg!(feature = "thalassa-belfry") {
+                            2520.
+                        } else {
+                            350.
+                        },
+                    ) * world_pose.inverse(),
                     camera_position: world_pose.w_axis.truncate(),
                 };
                 let _eye_scope = profiler::cpu_scope(if eye == 0 {
@@ -1305,7 +1697,12 @@ pub fn run_with(
                 }
             }
         }
-        if room_view.is_none() && (guide.is_some() || notice.is_some()) {
+        let hp = if focused && h.is_some() && head_flags.contains(tracked_flags) {
+            app.boss_health()
+        } else {
+            None
+        };
+        if room_view.is_none() && (guide.is_some() || notice.is_some() || hp.is_some()) {
             let markers =
                 room_markers.get_or_insert_with(|| room_markers::RoomMarkers::new(&device, format));
             let head = h.unwrap_or_else(|| pose(views[0].pose));
@@ -1314,6 +1711,15 @@ pub fn run_with(
                 markers.prepare_controller(guide, head);
             } else if let Some(notice) = notice {
                 markers.prepare_notice(notice, head);
+            }
+            #[cfg(feature = "thalassa-belfry")]
+            if let Some((hp, max_hp)) = hp {
+                let fraction = hp as f32 / max_hp as f32;
+                hp_trail = (hp_trail - dt.min(0.05) * 0.32).max(fraction);
+                markers.prepare_boss_hp(head, (hp, max_hp), hp_trail, app.blade_skills());
+                if let Some((boss, _, _)) = app.warden_audio() {
+                    markers.prepare_boss_bearing(head, app.reference() * head, boss);
+                }
             }
             for (eye, view) in views.iter().enumerate() {
                 markers.encode(

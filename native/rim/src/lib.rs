@@ -6,6 +6,8 @@ mod cut_worker;
 pub mod info;
 pub mod measurement;
 pub mod presentation;
+#[cfg(feature = "thalassa")]
+mod tour;
 pub mod xr;
 
 #[cfg(test)]

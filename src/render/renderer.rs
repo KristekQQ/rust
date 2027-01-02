@@ -14,9 +14,11 @@ use crate::render::{
 };
 use std::collections::HashMap;
 
+pub(super) const VIEW_OVERLAY_SLOTS: usize = 4;
+
 // Existing reflection, shadow and environment indices remain stable. XR main
 // caches are appended only when their logical view slot is first rendered.
-const BASE_PASS_CACHE_COUNT: usize = 3 + MAX_LIGHTS * 2;
+pub(super) const BASE_PASS_CACHE_COUNT: usize = 3 + MAX_LIGHTS * 2;
 
 type ColorPipelineKey = (wgpu::TextureFormat, wgpu::TextureFormat, bool, bool, bool);
 type ColorPipelines = (
@@ -621,7 +623,7 @@ pub struct SceneRenderer {
     passes: Vec<PassCache>,
     active_cache: usize,
     main_view_slot: u32,
-    main_volume: Option<wgpu::RenderBundle>,
+    main_volumes: [Option<wgpu::RenderBundle>; VIEW_OVERLAY_SLOTS],
     last_main_cache: usize,
     main_cache_hits: u64,
     main_cache_misses: u64,
@@ -784,7 +786,7 @@ impl SceneRenderer {
             passes,
             active_cache: 0,
             main_view_slot: 0,
-            main_volume: None,
+            main_volumes: Default::default(),
             last_main_cache: 0,
             main_cache_hits: 0,
             main_cache_misses: 0,
@@ -1065,10 +1067,7 @@ impl SceneRenderer {
                 match self.gltf_gpu.update(
                     &self.queue,
                     gpu,
-                    &model.asset,
-                    &model.render_bounds_cache,
-                    &model.pose,
-                    model.revision,
+                    model,
                     object.render_data.model(),
                     [
                         options.reflectivity,
@@ -1250,10 +1249,7 @@ impl SceneRenderer {
         self.gltf_gpu.update(
             &self.queue,
             &mut gpu,
-            &model.asset,
-            &model.render_bounds_cache,
-            &model.pose,
-            model.revision,
+            model,
             object.render_data.model(),
             [
                 options.reflectivity,
@@ -1288,10 +1284,7 @@ impl SceneRenderer {
         self.gltf_gpu.update(
             &self.queue,
             &mut gpu,
-            &asset,
-            &instance.render_bounds_cache,
-            &instance.pose,
-            instance.revision,
+            &instance,
             Mat4::IDENTITY,
             [0.0, 1.0, 0.0, 0.0],
             [0.; 4],
@@ -1342,6 +1335,44 @@ impl SceneRenderer {
             2 + light * 2 + usize::from(pass == RenderPassKind::ShadowDynamic),
         );
     }
+
+    #[cfg(all(feature = "quest-shadow-mask", not(target_arch = "wasm32")))]
+    pub(super) fn dynamic_shadow_mask(
+        &self,
+        projection: Mat4,
+        size: u32,
+    ) -> Option<super::effects::quest_shadow_mask::ShadowRows> {
+        use super::effects::quest_shadow_mask::ShadowMask;
+
+        let queue = &self.passes[self.active_cache].queue;
+        let mut mask = ShadowMask::new(projection, size)?;
+        let extents = [Vec3::splat(0.5), Vec3::new(0.5, 0.0, 0.5), Vec3::ONE];
+        for (instances, extent) in queue.batches.iter().zip(extents) {
+            for instance in instances {
+                mask.include(
+                    Some((-extent, extent)),
+                    Mat4::from_cols_array_2d(&instance.model),
+                )?;
+            }
+        }
+        for id in queue.visible_imported_ids() {
+            if self
+                .imported_meshes
+                .get(id)
+                .is_some_and(|mesh| mesh.index_count > 0)
+            {
+                // This path has no authoritative bounds for uploaded triangle meshes.
+                return None;
+            }
+            if let Some(model) = self.gltf_models.get(id) {
+                for bounds in model.dynamic_shadow_caster_bounds() {
+                    mask.include(bounds, Mat4::IDENTITY)?;
+                }
+            }
+        }
+        Some(mask.rows())
+    }
+
     fn prepare_pass_cache(&mut self, view: RenderView, pass: RenderPassKind, index: usize) {
         let _cpu_scope = super::profiler::cpu_scope("scene.prepare");
         self.active_cache = index;
@@ -2399,12 +2430,24 @@ impl SceneRenderer {
         slot: u32,
         volume: &wgpu::RenderBundle,
     ) -> Result<wgpu::CommandBuffer, String> {
+        let mut volumes = [const { None }; VIEW_OVERLAY_SLOTS];
+        volumes[0] = Some(volume.clone());
+        self.render_view_with_volumes(view, target, slot, volumes)
+    }
+
+    pub(super) fn render_view_with_volumes(
+        &mut self,
+        view: RenderView,
+        target: &RenderTarget<'_>,
+        slot: u32,
+        volumes: [Option<wgpu::RenderBundle>; VIEW_OVERLAY_SLOTS],
+    ) -> Result<wgpu::CommandBuffer, String> {
         if target.material_mask || target.auxiliary.is_some() {
-            return Err("A direct color target is required for a volume bundle".into());
+            return Err("A direct color target is required for volume bundles".into());
         }
-        self.main_volume = Some(volume.clone());
+        self.main_volumes = volumes;
         let result = self.render_view_slot(view, target, slot);
-        self.main_volume = None;
+        self.main_volumes = Default::default();
         result
     }
     /// Static-only probe capture, independent from main/stereo visibility and overlays.
@@ -2841,11 +2884,13 @@ impl SceneRenderer {
                 self.gltf_gpu
                     .draw_prepared(&mut rp, &gltf_opaque, gltf_key, self.active_cache);
             if !reflected && !target.material_mask && target.auxiliary.is_none() {
-                if let Some(volume) = &self.main_volume {
-                    rp.execute_bundles([volume]);
+                let volumes = self.main_volumes.iter().flatten();
+                let count = volumes.clone().count();
+                if count > 0 {
+                    rp.execute_bundles(volumes);
                     rp.set_bind_group(0, &self.grid_bind_group, &[]);
                     rp.set_bind_group(1, &effects.scene_group, &[]);
-                    draws += 1;
+                    draws += count;
                 }
             }
             if reflected || !target.material_mask {
@@ -3316,6 +3361,28 @@ impl SceneRenderer {
         target: &RenderTarget<'_>,
         composite: &super::postprocess::FinalPostprocessDraw<'_>,
     ) -> Result<wgpu::CommandBuffer, String> {
+        self.draw_postprocess_overlays_with_bundle(target, composite, None)
+    }
+
+    /// Append a cached, single-draw, read-only depth bundle to the final color
+    /// pass. The caller supplies eye-specific bindings and matching formats.
+    pub fn draw_postprocess_overlays_with_bundle(
+        &mut self,
+        target: &RenderTarget<'_>,
+        composite: &super::postprocess::FinalPostprocessDraw<'_>,
+        extra: Option<&wgpu::RenderBundle>,
+    ) -> Result<wgpu::CommandBuffer, String> {
+        let mut overlays = [None; VIEW_OVERLAY_SLOTS];
+        overlays[0] = extra;
+        self.draw_postprocess_overlays_with_bundles(target, composite, overlays)
+    }
+
+    pub(super) fn draw_postprocess_overlays_with_bundles(
+        &mut self,
+        target: &RenderTarget<'_>,
+        composite: &super::postprocess::FinalPostprocessDraw<'_>,
+        extra: [Option<&wgpu::RenderBundle>; VIEW_OVERLAY_SLOTS],
+    ) -> Result<wgpu::CommandBuffer, String> {
         let _cpu_scope = super::profiler::cpu_scope("render.encode.overlays");
         target.validate()?;
         if target.auxiliary.is_some() || target.material_mask {
@@ -3404,8 +3471,13 @@ impl SceneRenderer {
                             && self.neon_meshes.get(id).is_some_and(Option::is_some)
                     },
                 );
-        let has_overlays =
-            has_transparent || has_mesh_transparency || has_rings || has_neon || has_helpers;
+        let bundle_count = extra.iter().flatten().count();
+        let has_overlays = has_transparent
+            || has_mesh_transparency
+            || has_rings
+            || has_neon
+            || has_helpers
+            || bundle_count > 0;
         stages.switch(Some(3));
         if has_rings {
             if detailed {
@@ -3582,6 +3654,10 @@ impl SceneRenderer {
                     pass.draw(0..self.light_vertex_count, 0..1);
                     draws += 1;
                 }
+            }
+            if bundle_count > 0 {
+                pass.execute_bundles(extra.into_iter().flatten());
+                draws += bundle_count;
             }
         }
         self.half_glow.draws = half_stats.0;

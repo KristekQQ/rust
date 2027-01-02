@@ -1,3 +1,4 @@
+pub mod attack;
 pub mod audio;
 pub mod audio_mixer;
 pub mod blade_physics;
@@ -48,6 +49,7 @@ mod rim_cut_work;
 pub mod rim_game;
 pub mod rim_movement;
 pub mod scene;
+mod two_bone;
 
 mod spatial;
 pub mod table_tennis;

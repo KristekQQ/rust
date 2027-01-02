@@ -961,6 +961,68 @@ impl SceneManager {
         candidate.last_error = None;
         self.commit_model(id, candidate)
     }
+    /// Per-instance cosmetic change. Neither bounds nor shadow coverage change.
+    pub(crate) fn set_unlit_red_dye(&mut self, id: u32, dye: Option<[f32; 3]>) {
+        let Some(model) = self.models.get_mut(&id) else {
+            return;
+        };
+        if model.unlit_red_dye != dye {
+            model.unlit_red_dye = dye;
+            model.revision = model.revision.wrapping_add(1);
+            self.changed(id);
+        }
+    }
+
+    /// Optional mesh-local dissolution for rigid glTF pieces. The caller
+    /// owns lifetime and may clear the effect to recycle a pooled instance.
+    pub(crate) fn set_rigid_dissolve(&mut self, id: u32, state: Option<[f32; 2]>) {
+        let Some(model) = self.models.get_mut(&id) else {
+            return;
+        };
+        let state =
+            state.filter(|&[t, scale]| t > 0. && t <= 1. && scale.is_finite() && scale > 0.);
+        if model.rigid_dissolve != state {
+            model.rigid_dissolve = state;
+            model.revision = model.revision.wrapping_add(1);
+            if let Some(object) = self.objects.get(&id) {
+                self.shadow_revisions.changed(object.render_options);
+            }
+            self.changed(id);
+        }
+    }
+
+    /// Vertex-painted emission changes neither the shadow nor the asset.
+    pub(crate) fn set_emissive_flow(&mut self, id: u32, state: Option<(usize, f32, f32)>) {
+        let Some(model) = self.models.get_mut(&id) else {
+            return;
+        };
+        let state = state.filter(|&(node, time, pulse)| {
+            node < model.asset.nodes.len() && time.is_finite() && (0.0..=1.0).contains(&pulse)
+        });
+        if model.emissive_flow != state {
+            model.emissive_flow = state;
+            model.revision = model.revision.wrapping_add(1);
+            Self::queue_model_gpu_update(&mut self.models, &mut self.model_gpu_changes, id);
+            self.render_revision = self.render_revision.wrapping_add(1);
+        }
+    }
+
+    /// Update a dynamic model using simulation-authored local bone transforms.
+    pub(crate) fn pose_model(&mut self, id: u32, joints: &[crate::gltf_model::NodeTrs]) {
+        let (Some(model), Some(root)) = (self.models.get_mut(&id), self.objects.get_mut(&id))
+        else {
+            return;
+        };
+        match model.pose_joints(joints) {
+            Ok(bounds) => {
+                model.last_error = None;
+                root.local_bounds = Some(bounds);
+                root.refresh_render_data();
+                self.changed(id);
+            }
+            Err(error) => model.last_error = Some(error),
+        }
+    }
     pub fn play_model_animation(
         &mut self,
         id: u32,
